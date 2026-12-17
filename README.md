@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/leakradar-logo-dark.png">
+    <img src="docs/brand/leakradar-logo-light.png" alt="LeakRadar: measuring the impact of route leaks across Europe" width="560">
+  </picture>
+</p>
+
 # Leak severity prototype (CS 5, Hackathon 1)
 
 Prototype for *Measuring the impact of BGP route leaks on European networks*.

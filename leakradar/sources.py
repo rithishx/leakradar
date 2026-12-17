@@ -34,7 +34,15 @@ def ris_live(collectors, save_to=None):
     """
     import websocket  # pip install websocket-client
 
-    out = open(save_to, "a") if save_to else None
+    out = _open_text(save_to, "a") if save_to else None
+    try:
+        yield from _ris_loop(websocket, collectors, out)
+    finally:                      # Ctrl-C or --minutes: close the file so a .gz is complete
+        if out:
+            out.close()
+
+
+def _ris_loop(websocket, collectors, out):
     while True:
         try:
             ws = websocket.WebSocket()
@@ -59,13 +67,30 @@ def ris_live(collectors, save_to=None):
             time.sleep(5)
 
 
+def _open_text(path, mode="r"):
+    """Plain or gzip (.gz) text file. Appending to a .gz adds a new gzip member, which readers accept."""
+    if path.endswith(".gz"):
+        import gzip
+        return gzip.open(path, mode + "t")
+    return open(path, mode)
+
+
 def jsonl_file(path):
-    """Replay saved RIS Live `data` objects (one JSON object per line), in file order."""
-    with open(path) as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#"):
-                yield from from_ris_message(json.loads(line), source="file")
+    """Replay saved RIS Live `data` objects (one JSON object per line, .jsonl or .jsonl.gz), in file order.
+
+    A .gz file cut short (collection killed mid-write) is read up to the cut instead of failing."""
+    with _open_text(path) as f:
+        try:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    try:
+                        msg = json.loads(line)
+                    except ValueError:          # last line of a file cut short
+                        continue
+                    yield from from_ris_message(msg, source="file")
+        except EOFError:
+            return
 
 
 def archive(start, end, collectors):
