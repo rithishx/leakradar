@@ -1,0 +1,22 @@
+{
+ "aspas": [
+  {
+   "customer_asid": 1101,
+   "providers": [
+    1001
+   ]
+  },
+  {
+   "customer_asid": 1001,
+   "providers": [
+    0
+   ]
+  },
+  {
+   "customer_asid": 1002,
+   "providers": [
+    0
+   ]
+  }
+ ]
+}

@@ -1,0 +1,14 @@
+[
+  {"id": "safehost-2019", "window": ["2019-06-06 08:00:00", "2019-06-06 14:00:00"],
+   "expected_leaker": 21217, "region": "FR",
+   "note": "Safe Host (CH) leaked over 70,000 routes to China Telecom (AS4134); Bouygues Telecom and SFR traffic crossed China Telecom for about two hours.",
+   "source": "https://blog.apnic.net/2019/06/07/large-european-routing-leak-sends-traffic-through-china-telecom/"},
+  {"id": "verizon-dqe-2019", "window": ["2019-06-24 10:00:00", "2019-06-24 14:00:00"],
+   "expected_leaker": 396531, "region": null,
+   "note": "Allegheny Technologies leaked routes from a BGP optimizer via Verizon (AS701); started about 10:30 UTC.",
+   "source": "https://blog.cloudflare.com/how-verizon-and-a-bgp-optimizer-knocked-large-parts-of-the-internet-offline-today/"},
+  {"id": "cloudflare-2026-01", "window": ["2026-01-22 20:15:00", "2026-01-22 21:05:00"],
+   "expected_leaker": 13335, "region": null,
+   "note": "Cloudflare leaked IPv6 routes from Miami for about 25 minutes (20:25-20:50 UTC).",
+   "source": "https://blog.cloudflare.com/route-leak-incident-january-22-2026/"}
+]

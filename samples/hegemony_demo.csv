@@ -1,0 +1,8 @@
+# SYNTHETIC dependency table: how much each region's networks depend on each AS (0..1)
+region,asn,hege
+FR,1101,0.60
+FR,1102,0.05
+FR,1002,0.30
+DE,1101,0.02
+DE,1102,0.50
+DE,1002,0.25

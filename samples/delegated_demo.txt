@@ -1,0 +1,10 @@
+# synthetic delegated-extended lines: registry|cc|type|start|count|date|status|id
+demo|US|asn|1001|1|20000101|assigned|x
+demo|GB|asn|1002|1|20000101|assigned|x
+demo|FR|asn|1101|1|20000101|assigned|x
+demo|DE|asn|1102|1|20000101|assigned|x
+demo|CH|asn|1201|1|20000101|assigned|x
+demo|NL|asn|1202|1|20000101|assigned|x
+demo|FR|asn|1301|1|20000101|assigned|x
+demo|FR|asn|1302|1|20000101|assigned|x
+demo|IT|asn|1303|1|20000101|assigned|x

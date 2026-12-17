@@ -1,0 +1,12 @@
+# SYNTHETIC RIS Live messages for the demo (invented ASNs and prefixes)
+{"timestamp": 1794474000, "peer": "192.0.2.1", "peer_asn": "1301", "host": "rrc21", "type": "UPDATE", "path": [1301, 1002, 1001, 1101], "announcements": [{"next_hop": "192.0.2.1", "prefixes": ["198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/24"]}]}
+{"timestamp": 1794474000, "peer": "192.0.2.2", "peer_asn": "1302", "host": "rrc21", "type": "UPDATE", "path": [1302, 1002, 1001, 1101], "announcements": [{"next_hop": "192.0.2.2", "prefixes": ["198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/24"]}]}
+{"timestamp": 1794474001, "peer": "192.0.2.3", "peer_asn": "1303", "host": "rrc21", "type": "UPDATE", "path": [1303, 1001, 1002, 1102], "announcements": [{"next_hop": "192.0.2.3", "prefixes": ["198.18.1.0/24"]}]}
+{"timestamp": 1794474060, "peer": "192.0.2.1", "peer_asn": "1301", "host": "rrc21", "type": "UPDATE", "path": [1301, 1002, 1201, 1001, 1101], "announcements": [{"next_hop": "192.0.2.1", "prefixes": ["198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/24"]}]}
+{"timestamp": 1794474075, "peer": "192.0.2.2", "peer_asn": "1302", "host": "rrc21", "type": "UPDATE", "path": [1302, 1002, 1201, 1001, 1101], "announcements": [{"next_hop": "192.0.2.2", "prefixes": ["198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/24"]}]}
+{"timestamp": 1794474300, "peer": "192.0.2.3", "peer_asn": "1303", "host": "rrc21", "type": "UPDATE", "path": [1303, 1001, 1202, 1002, 1102], "announcements": [{"next_hop": "192.0.2.3", "prefixes": ["198.18.1.0/24"]}]}
+{"timestamp": 1794474302, "peer": "192.0.2.3", "peer_asn": "1303", "host": "rrc21", "type": "UPDATE", "path": [1303, 1001, 1002, 1102], "announcements": [{"next_hop": "192.0.2.3", "prefixes": ["198.18.1.0/24"]}]}
+{"timestamp": 1794474900, "peer": "192.0.2.3", "peer_asn": "1303", "host": "rrc21", "type": "UPDATE", "path": [1303, 1001, 1101], "announcements": [{"next_hop": "192.0.2.3", "prefixes": ["192.0.2.0/24"]}]}
+{"timestamp": 1794481260, "peer": "192.0.2.1", "peer_asn": "1301", "host": "rrc21", "type": "UPDATE", "path": [1301, 1002, 1001, 1101], "announcements": [{"next_hop": "192.0.2.1", "prefixes": ["198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/24"]}]}
+{"timestamp": 1794481275, "peer": "192.0.2.2", "peer_asn": "1302", "host": "rrc21", "type": "UPDATE", "path": [1302, 1002, 1001, 1101], "announcements": [{"next_hop": "192.0.2.2", "prefixes": ["198.51.100.0/24", "203.0.113.0/24"]}]}
+{"timestamp": 1794481275, "peer": "192.0.2.2", "peer_asn": "1302", "host": "rrc21", "type": "UPDATE", "path": [], "withdrawals": ["198.18.0.0/24"]}

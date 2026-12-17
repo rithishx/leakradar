@@ -1,0 +1,3 @@
+websocket-client>=1.6     # live mode (RIS Live)
+pytest>=8                 # tests
+# pybgpstream             # archive mode only; needs CAIDA's libBGPStream, see README

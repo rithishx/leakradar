@@ -1,0 +1,11 @@
+# synthetic CAIDA-style relationships: provider|customer|-1|src  or  peer|peer|0|src
+1001|1101|-1|demo
+1001|1201|-1|demo
+1002|1201|-1|demo
+1001|1202|-1|demo
+1002|1202|-1|demo
+1002|1102|-1|demo
+1002|1301|-1|demo
+1002|1302|-1|demo
+1001|1303|-1|demo
+1001|1002|0|demo
