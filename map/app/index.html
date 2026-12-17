@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CS 5 · European BGP route leak observatory</title>
+<meta name="claude:search" content="Interactive map of BGP route leaks affecting Europe, from the CS 5 LeakRadar student project. Switch between a dark 2D Midnight Laser map and a 3D Orbital Earth globe with night lights; travelling laser beams replay each leaked announcement hop by hop, cyan for announcements and orange-red for the suspected export. Incident list, ASN search, regional impact shading and a details drawer.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%225%22 fill=%22%2329E3FF%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app" class="app" data-mode="2d">
+  <div id="views">
+    <div id="view2d" class="view" aria-label="2D map"><div id="map2d" class="gl-host"></div><canvas id="ov2d" class="overlay"></canvas></div>
+    <div id="view3d" class="view off" aria-label="3D globe"><canvas id="ov3d" class="overlay"></canvas></div>
+  </div>
+  <div id="loading" class="loading" role="status">Loading the event data…</div>
+
+  <!-- top left: brand, region, search, incidents -->
+  <div class="corner tl">
+    <div class="panel brand">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g fill="none" stroke="#29E3FF" stroke-width="1.6"><circle cx="12" cy="4.5" r="2.2"/><circle cx="4.5" cy="18" r="2.2"/><circle cx="19.5" cy="18" r="2.2"/><path d="M11 6.5 5.8 16M13 6.5 18.2 16M6.8 18h10.4"/></g></svg>
+      <span class="brand-name">BGP</span>
+      <span class="sep"></span>
+      <label class="sr-only" for="region">Region</label>
+      <select id="region">
+        <option value="europe">Europe</option><option value="west">Western Europe</option>
+        <option value="nordics">Nordics</option><option value="east">Central &amp; Eastern</option>
+        <option value="south">Southern Europe</option><option value="world">World</option>
+      </select>
+    </div>
+    <div class="panel search">
+      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m15 15 5 5" stroke="currentColor" stroke-width="1.8"/></svg>
+      <label class="sr-only" for="search">Search ASN, organisation, prefix, country or incident</label>
+      <input id="search" type="search" autocomplete="off" placeholder="ASN, organisation, country, incident…"
+             role="combobox" aria-expanded="false" aria-controls="results" aria-autocomplete="list">
+      <kbd>/</kbd>
+      <ul id="results" class="results" role="listbox" hidden></ul>
+    </div>
+    <button id="incBtn" class="panel chip" aria-expanded="false" aria-controls="incidents">Incidents <span id="incCount" class="mono"></span></button>
+    <div id="incidents" class="panel pop incidents" hidden>
+      <div class="pop-head"><strong>Incidents</strong><button class="x" data-close="incidents" aria-label="Close incidents">✕</button></div>
+      <div class="filters">
+        <label><input type="checkbox" id="fSustained" checked> Sustained only</label>
+        <label>Country <select id="fCountry"><option value="">All</option></select></label>
+        <label>From <input type="time" id="fFrom" step="1"></label>
+        <label>To <input type="time" id="fTo" step="1"></label>
+      </div>
+      <ol id="incList" class="inc-list"></ol>
+    </div>
+    <div id="focusCard" class="panel pop focus" hidden></div>
+  </div>
+
+  <!-- top centre: view toggle -->
+  <div class="corner tc">
+    <div class="panel toggle" role="radiogroup" aria-label="View">
+      <button role="radio" data-mode="2d" aria-checked="true">2D Map</button>
+      <button role="radio" data-mode="3d" aria-checked="false" tabindex="-1">3D Globe</button>
+    </div>
+  </div>
+
+  <!-- top right: connection, live/history, settings, fullscreen -->
+  <div class="corner tr">
+    <div id="simBadge" class="panel badge" hidden><span class="dot"></span>SIMULATION</div>
+    <div id="conn" class="panel conn" role="status"><span class="dot"></span><span id="connText">Archive</span></div>
+    <div class="panel seg" role="group" aria-label="Data mode">
+      <button id="liveBtn" disabled aria-disabled="true" title="No live backend: this build reads the pipeline's saved output. Live updates need a server that streams events (not built yet).">Live</button>
+      <button id="histBtn" aria-pressed="true">History</button>
+    </div>
+    <button id="demoBtn" class="panel icon" aria-pressed="false" title="Demo route (simulation)" aria-label="Demo route (simulation)">
+      <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 4.5v15l13-7.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></button>
+    <button id="setBtn" class="panel icon" aria-expanded="false" aria-controls="settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" stroke="currentColor" stroke-width="1.7"/><circle cx="16" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="10" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>
+    <button id="fsBtn" class="panel icon" aria-label="Fullscreen">
+      <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>
+    <div id="settings" class="panel pop settings" hidden></div>
+  </div>
+
+  <!-- bottom left: legend -->
+  <div class="corner bl">
+    <div class="panel legend" id="legend">
+      <button id="legendBtn" class="legend-row" aria-expanded="false" aria-controls="legendMore">
+        <span class="key"><i class="beam" style="--c:#29E3FF"></i>Announcement</span>
+        <span class="key"><i class="beam" style="--c:#FF664C"></i>Suspected export</span>
+        <span class="more" aria-hidden="true">▾</span>
+      </button>
+      <div id="legendMore" class="legend-more" hidden></div>
+    </div>
+  </div>
+
+  <!-- bottom centre: timeline -->
+  <div class="corner bc">
+    <div class="panel timeline" id="timeline">
+      <div class="tl-row">
+        <button id="tRestart" aria-label="Restart replay">⟲</button>
+        <button id="tBack" aria-label="Previous hop">⏮</button>
+        <button id="tPlay" aria-label="Pause" class="play">❚❚</button>
+        <button id="tFwd" aria-label="Next hop">⏭</button>
+        <div class="scrub-wrap"><input id="tScrub" type="range" min="0" max="1000" value="0" aria-label="Replay position (illustrative)"><div id="tTicks" class="ticks"></div></div>
+        <label class="sr-only" for="tSpeed">Speed</label>
+        <select id="tSpeed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="5">5×</option><option value="10">10×</option></select>
+        <button id="tRepeat" aria-pressed="false" title="Repeat the replay">⟳</button>
+        <button id="tLive" disabled title="No live backend to return to">Live</button>
+      </div>
+      <div class="tl-meta"><span id="tHop" class="mono"></span><span id="tObs"></span></div>
+    </div>
+  </div>
+
+  <!-- bottom right: map controls -->
+  <div class="corner br">
+    <div class="panel ctrls">
+      <button id="zOut" aria-label="Zoom out">−</button>
+      <button id="zIn" aria-label="Zoom in">+</button>
+      <button id="fitBtn" aria-label="Fit route" title="Fit route"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg></button>
+      <button id="resetBtn" aria-label="Reset to Europe" title="Reset to Europe">EU</button>
+      <button id="layBtn" aria-label="Layers" aria-expanded="false" aria-controls="layers" title="Layers"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="m12 4 8 4-8 4-8-4zM4 12l8 4 8-4M4 16l8 4 8-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg></button>
+      <button id="pauseBtn" aria-label="Pause animation" title="Pause">❚❚</button>
+    </div>
+    <div id="layers" class="panel pop layers" hidden></div>
+  </div>
+
+  <aside id="drawer" class="drawer panel" hidden aria-labelledby="drawerTitle"></aside>
+  <div id="countryPanel" class="panel pop country" hidden></div>
+  <div id="fallback" class="fallback" hidden></div>
+  <div id="sr" class="sr-only" aria-live="polite"></div>
+</div>
+<script src="vendor/maplibre-gl.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

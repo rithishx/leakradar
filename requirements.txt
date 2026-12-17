@@ -1,3 +1,6 @@
 websocket-client>=1.6     # live mode (RIS Live)
 pytest>=8                 # tests
+numpy>=1.24               # cut-off and scoring
+scipy>=1.10               # component (ablation) analysis
+
 # pybgpstream             # archive mode only; needs CAIDA's libBGPStream, see README
