@@ -2,8 +2,12 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { vec3, arc3D, toRad, latLonOf } from './geo.js';
 import { COLORS } from './route.js';
+import { along } from './flow.js';
 
-export const EUROPE_CAM = { lat: 45.5, lon: 13.5, alt: 0.62, tilt: 56, heading: -4 };
+// overview: the whole globe, straight on, centred on Europe (routes to the Americas and Asia stay in view)
+export const EUROPE_CAM = { lat: 42, lon: 10, alt: 3.2, tilt: 0, heading: 0 };
+const ROUTE_TILT = 56;                       // close-ups of a selected route keep the tilted look
+const tiltK = t => Math.sin(toRad(t)) / Math.sin(toRad(ROUTE_TILT));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
@@ -28,7 +32,7 @@ export class View3D {
     const r = this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
     r.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality));
     r.setSize(W, H, false);
-    r.setClearColor(0x02060d, 1);
+    r.setClearColor(0xF1F5F9, 1);                 // pale daytime backdrop
     r.domElement.className = 'gl';
     r.domElement.setAttribute('aria-hidden', 'true');
     this.el.prepend(r.domElement);
@@ -39,6 +43,8 @@ export class View3D {
     this._buildBorders();
     this._buildLights();
     this._buildTopology();
+    if (this.overviewItems) this._buildOverview();
+    if (this.activityItems) this._buildActivity();
     this._buildAtmosphere();
     this._buildStars();
     this._bindInput(r.domElement);
@@ -50,16 +56,44 @@ export class View3D {
   _drawBase() {
     const c = document.createElement('canvas'); c.width = 4096; c.height = 2048;
     const g = c.getContext('2d');
-    g.fillStyle = '#03101f'; g.fillRect(0, 0, c.width, c.height);
-    g.fillStyle = '#123a60';
-    this._eachRing((ring, poly) => {
-      if (poly) g.beginPath();
-      ring.forEach(([lon, lat], i) => {
-        const x = (lon + 180) / 360 * c.width, y = (90 - lat) / 180 * c.height;
-        i ? g.lineTo(x, y) : g.moveTo(x, y);
-      });
-      g.closePath();
-    }, () => g.fill('evenodd'));
+    // cached land mask: the same country polygons as before, one Path2D each (even-odd)
+    if (!this.landPolys) {
+      this.landPolys = [];
+      let path = null;
+      this._eachRing((ring, poly) => {
+        if (poly) path = new Path2D();
+        ring.forEach(([lon, lat], i) => {
+          const x = (lon + 180) / 360 * c.width, y = (90 - lat) / 180 * c.height;
+          i ? path.lineTo(x, y) : path.moveTo(x, y);
+        });
+        path.closePath();
+      }, () => this.landPolys.push(path));
+    }
+    const layer = () => { const k = document.createElement('canvas'); k.width = c.width; k.height = c.height; return k; };
+    const tint = (k, color) => { const x = k.getContext('2d'); x.globalCompositeOperation = 'source-in'; x.fillStyle = color;
+                                 x.fillRect(0, 0, k.width, k.height); x.globalCompositeOperation = 'source-over'; return k; };
+    const mask = layer(), mg = mask.getContext('2d');
+    mg.fillStyle = '#fff';
+    for (const path of this.landPolys) mg.fill(path, 'evenodd');
+    // ice-blue water
+    g.fillStyle = COLORS.ocean; g.fillRect(0, 0, c.width, c.height);
+    // raised land: a soft blue-grey shadow cast to the lower right, then a thin side wall
+    const top = layer(), tg = top.getContext('2d');
+    tg.drawImage(mask, 0, 0);
+    tint(top, '#C3D1DE');
+    g.save(); g.shadowColor = 'rgba(66,96,128,0.28)'; g.shadowBlur = 14; g.shadowOffsetX = 6; g.shadowOffsetY = 8;
+    g.drawImage(top, 3, 4); g.restore();
+    tint(top, '#D2DDE7'); g.drawImage(top, 1.5, 2);
+    // pearl-white top, shaded along its coasts: blue-grey inside lower-right coasts, a white lift on upper-left ones
+    tint(top, COLORS.land);
+    mg.globalCompositeOperation = 'xor'; mg.fillRect(0, 0, mask.width, mask.height);   // mask -> water
+    tg.globalCompositeOperation = 'source-atop';
+    tint(mask, '#9FB4C8');
+    for (let k = 1; k <= 4; k++) { tg.globalAlpha = 0.07; tg.drawImage(mask, -k, -k); }
+    tint(mask, '#FFFFFF');
+    for (let k = 1; k <= 3; k++) { tg.globalAlpha = 0.18; tg.drawImage(mask, k, k); }
+    tg.globalAlpha = 1; tg.globalCompositeOperation = 'source-over';
+    g.drawImage(top, 0, 0);
     return c;
   }
   _eachRing(fn, endPoly) {
@@ -84,22 +118,25 @@ export class View3D {
       uniforms: { baseTex: { value: base }, impactTex: { value: impact }, impactOpacity: { value: 0.55 },
                   camPos: { value: new THREE.Vector3() } },
       vertexShader: `
-        varying vec3 vPos;
-        void main(){ vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+        varying vec3 vPos; varying vec3 vN;
+        void main(){ vPos = position; vN = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
       fragmentShader: `
         uniform sampler2D baseTex; uniform sampler2D impactTex; uniform float impactOpacity; uniform vec3 camPos;
-        varying vec3 vPos;
+        varying vec3 vPos; varying vec3 vN;
         void main(){
           vec3 p = normalize(vPos);
           float lat = asin(clamp(p.y,-1.0,1.0)); float lon = atan(p.x, p.z);
           vec2 uv = vec2(lon / 6.2831853 + 0.5, lat / 3.1415927 + 0.5);
           vec3 col = texture2D(baseTex, uv).rgb;
           vec4 imp = texture2D(impactTex, uv);
-          col = mix(col, imp.rgb, imp.a * impactOpacity);
+          float relief = clamp(dot(col, vec3(0.2126, 0.7152, 0.0722)) / 0.95, 0.55, 1.0);
+          col = mix(col, imp.rgb * relief, imp.a * impactOpacity);          // the tint keeps the coast shading
           vec3 V = normalize(camPos - p);
           float ndv = max(dot(p, V), 0.0);
-          col *= 0.42 + 0.78 * pow(ndv, 0.55);
-          col += vec3(0.03, 0.10, 0.24) * pow(1.0 - ndv, 2.5);
+          float key = max(dot(normalize(vN), normalize(vec3(-0.45, 0.55, 0.70))), 0.0);   // soft light, upper left
+          col *= 0.90 + 0.12 * key;
+          col = mix(col, vec3(0.86, 0.91, 0.96), 0.55 * pow(1.0 - ndv, 3.0));  // pale haze at the limb
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
         }`,
@@ -117,7 +154,7 @@ export class View3D {
     });
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    this.borders = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x3b6688, transparent: true, opacity: 0.55 }));
+    this.borders = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: COLORS.border, transparent: true, opacity: 0.9 }));
     this.scene.add(this.borders);
   }
 
@@ -132,7 +169,7 @@ export class View3D {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('size', new THREE.Float32BufferAttribute(size, 1));
     this.lightsMat = new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      transparent: true, depthWrite: false,
       uniforms: { intensity: { value: 1 }, pr: { value: this.renderer.getPixelRatio() } },
       vertexShader: `
         attribute float size; uniform float pr; varying float vFade;
@@ -144,7 +181,7 @@ export class View3D {
         uniform float intensity; varying float vFade;
         void main(){ vec2 d = gl_PointCoord - 0.5; float r = length(d);
           float a = smoothstep(0.5, 0.0, r); a = a * a;
-          gl_FragColor = vec4(vec3(1.0, 0.86, 0.62) * a * 0.75 * intensity * vFade, 1.0); }`,
+          gl_FragColor = vec4(vec3(0.33, 0.45, 0.58), a * 0.45 * intensity * vFade); }`,
     });
     this.lights = new THREE.Points(g, this.lightsMat);
     this.scene.add(this.lights);
@@ -167,7 +204,7 @@ export class View3D {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     this.linkKeys = keys;
-    this.links = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.5 }));
+    this.links = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.4 }));
     this.scene.add(this.links);
 
     const np = [];
@@ -179,16 +216,107 @@ export class View3D {
     this.scene.add(this.nodes);
   }
 
+  /** items: [{id, a:[lat,lon], b:[lat,lon], s:score}] or null to hide. */
+  setOverview(items) {
+    this.overviewItems = items;
+    if (this.scene) this._buildOverview();
+  }
+
+  /** items: [{a:[lat,lon], b:[lat,lon], w:0..1}] or null; dim while a route is shown. */
+  setActivity(items, dim) {
+    this.activityItems = items; this.activityDim = !!dim;
+    if (this.scene) this._buildActivity();
+  }
+
+  _buildActivity() {
+    if (this.activity) { this.scene.remove(this.activity); this.activity.geometry.dispose(); this.activity.material.dispose(); this.activity = null; }
+    const items = this.activityItems || [];
+    this.actGeom = [];
+    if (!items.length) { this.moved = true; return; }
+    const pos = [], col = [], c = new THREE.Color(COLORS.announce), dim = this.activityDim ? 0.3 : 1;
+    for (const it of items) {
+      const arc = arc3D(it.a, it.b, 10, { scale: 0.22, cap: 0.04, base: 0.0018 });
+      this.actGeom.push(arc.coincident ? null : arc.pts);                // item order, for the pulses
+      if (arc.coincident) continue;
+      const k = dim * (0.06 + 0.32 * Math.pow(it.w, 1.6));
+      for (let i = 1; i < arc.pts.length; i++) {
+        pos.push(...arc.pts[i - 1], ...arc.pts[i]);
+        col.push(c.r, c.g, c.b, k, c.r, c.g, c.b, k);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+    // per-vertex alpha with normal blending: busier links are more opaque, never darker
+    this.activity = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, vertexAlphas: true, transparent: true,
+      depthWrite: false }));
+    this.activity.renderOrder = 1;
+    this.activity.visible = this.showActivity !== false;
+    this.scene.add(this.activity);
+    this.moved = true;
+  }
+
+  _buildOverview() {
+    if (this.overview) { this.scene.remove(this.overview); this.overview.geometry.dispose(); this.overview.material.dispose(); this.overview = null; }
+    if (this.overviewPts) { this.scene.remove(this.overviewPts); this.overviewPts.geometry.dispose(); this.overviewPts.material.dispose(); this.overviewPts = null; }
+    const items = this.overviewItems || [];
+    this.leakGeom = [];
+    if (!items.length) { this.moved = true; return; }
+    const pos = [], col = [], hot = new THREE.Color(COLORS.suspect);
+    for (const it of items) {
+      const arc = arc3D(it.a, it.b, 20, { scale: 0.3, cap: 0.08, base: 0.002 });
+      this.leakGeom.push(arc.coincident ? null : arc.pts);
+      if (arc.coincident) continue;
+      const k = 0.55 + 0.45 * Math.min(1, (it.s || 0) / 60);
+      for (let i = 1; i < arc.pts.length; i++) {
+        pos.push(...arc.pts[i - 1], ...arc.pts[i]);
+        col.push(hot.r, hot.g, hot.b, k, hot.r, hot.g, hot.b, k);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+    this.overview = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, vertexAlphas: true, transparent: true,
+      depthWrite: false }));
+    this.overview.renderOrder = 2;
+    this.scene.add(this.overview);
+    // a glowing dot on each leaking network: bigger = higher score, biggest = started in the last 2 min
+    const pp = [], ps = [];
+    for (const it of items) {
+      pp.push(...vec3(it.a[0], it.a[1], 1.004));
+      ps.push(9 + 9 * Math.min(1, (it.s || 0) / 60) + (it.fresh ? 7 : 0));
+    }
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3));
+    pg.setAttribute('size', new THREE.Float32BufferAttribute(ps, 1));
+    this.overviewPts = new THREE.Points(pg, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      uniforms: { color: { value: new THREE.Color(COLORS.suspect) }, dpr: { value: this.renderer ? this.renderer.getPixelRatio() : 1 } },
+      vertexShader: `attribute float size; uniform float dpr;
+        void main(){ gl_PointSize = size * dpr; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform vec3 color;
+        void main(){ float r = length(gl_PointCoord - 0.5);
+          float core = 1.0 - smoothstep(0.2, 0.28, r); float halo = 1.0 - smoothstep(0.0, 0.5, r); halo *= halo;
+          float rim = smoothstep(0.12, 0.2, r);                       // rose disc, white centre, soft halo
+          gl_FragColor = vec4(mix(vec3(1.0), color, rim), max(core, 0.35 * halo));
+          #include <colorspace_fragment>
+        }`,
+    }));
+    this.overviewPts.renderOrder = 3;
+    this.scene.add(this.overviewPts);
+    this.moved = true;
+  }
+
   _buildAtmosphere() {
     this.atmoMat = new THREE.ShaderMaterial({
-      transparent: true, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false,
+      transparent: true, side: THREE.BackSide, depthWrite: false,
       uniforms: { strength: { value: 1 } },
       vertexShader: `varying vec3 vN; varying vec3 vV;
         void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz);
           gl_Position = projectionMatrix * mv; }`,
       fragmentShader: `uniform float strength; varying vec3 vN; varying vec3 vV;
         void main(){ float f = 1.0 - abs(dot(vN, vV)); float a = pow(f, 9.0) * 2.4 + pow(f, 22.0) * 3.0;
-          gl_FragColor = vec4(vec3(0.24, 0.56, 1.0) * a * strength, 1.0); }`,
+          gl_FragColor = vec4(vec3(0.70, 0.80, 0.92), clamp(a, 0.0, 1.0) * 0.45 * strength); }`,
     });
     this.atmo = new THREE.Mesh(new THREE.SphereGeometry(1.028, 96, 64), this.atmoMat);
     this.scene.add(this.atmo);
@@ -205,6 +333,7 @@ export class View3D {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     this.stars = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xb8c8e0, size: 1.1, sizeAttenuation: false,
                                                                 transparent: true, opacity: 0.55 }));
+    this.stars.visible = false;                     // daytime backdrop: no star field
     this.scene.add(this.stars);
   }
 
@@ -218,8 +347,8 @@ export class View3D {
     const c = this.impactCanvas, g = c.getContext('2d');
     g.clearRect(0, 0, c.width, c.height);
     if (!values) { this.impactTex.needsUpdate = true; return; }
-    const stops = [[0, [0x14, 0x32, 0x4b]], [15, [0x18, 0x47, 0x6a]], [35, [0x1f, 0x6a, 0x8c]],
-                   [60, [0x2a, 0x95, 0xb0]], [100, [0x46, 0xc9, 0xd8]]];
+    const stops = [[0, [0xD7, 0xEA, 0xEA]], [15, [0xBC, 0xDD, 0xDC]], [35, [0x8D, 0xC3, 0xC2]],
+                   [60, [0x4F, 0x9F, 0xA1]], [100, [0x1F, 0x6F, 0x75]]];
     const colorFor = v => {
       let i = 0; while (i < stops.length - 2 && v > stops[i + 1][0]) i++;
       const [v0, c0] = stops[i], [v1, c1] = stops[i + 1], t = Math.max(0, Math.min(1, (v - v0) / (v1 - v0)));
@@ -244,7 +373,7 @@ export class View3D {
 
   setFocus(asnSet) {
     const attr = this.links.geometry.getAttribute('color');
-    const base = new THREE.Color(COLORS.link), hi = new THREE.Color('#5d93b8'), dim = new THREE.Color('#0d1d2c');
+    const base = new THREE.Color(COLORS.link), hi = new THREE.Color('#5F84A8'), dim = new THREE.Color('#E6EDF3');
     for (let i = 0; i < this.linkKeys.length; i += 2) {
       const a = this.linkKeys[i], b = this.linkKeys[i + 1];
       const c = !asnSet ? base : (asnSet.has(a) && asnSet.has(b) ? hi : dim);
@@ -257,6 +386,8 @@ export class View3D {
   setPrefs(p) {
     this.links.visible = p.links; this.nodes.visible = p.topology;
     this.borders.visible = p.borders;
+    this.showActivity = p.announcements !== false;
+    if (this.activity) this.activity.visible = this.showActivity;
     this.lights.visible = p.nightLights;
     this.lightsMat.uniforms.intensity.value = 0.9 * p.brightness;
     this.atmo.visible = p.atmosphere;
@@ -277,7 +408,7 @@ export class View3D {
     this.camera.position.copy(pos);
     this.camera.up.copy(U.clone().multiplyScalar(Math.sin(tl)).add(F.clone().multiplyScalar(Math.cos(tl))).normalize());
     // aim a little above the target so the horizon sits in the upper third
-    const aim = T.clone().add(F.clone().multiplyScalar(alt * 0.18));
+    const aim = T.clone().add(F.clone().multiplyScalar(alt * 0.18 * tiltK(tilt)));   // 0 when straight on
     this.camera.lookAt(aim);
     this.camera.updateMatrixWorld();
     this.earthMat.uniforms.camPos.value.copy(pos);
@@ -287,7 +418,7 @@ export class View3D {
   getView() { return { lat: this.cam.lat, lon: this.cam.lon, zoom: 3.6 - Math.log2(this.cam.alt / 0.62) + 0.15 }; }
   setView(v, duration = 0) {
     const alt = 0.62 * Math.pow(2, 3.75 - v.zoom);
-    this.animateTo({ lat: clamp(v.lat - 5 * Math.min(1, alt), -80, 80), lon: v.lon, alt: clamp(alt, 0.07, 4.5) }, duration);
+    this.animateTo({ lat: clamp(v.lat - 5 * Math.min(1, alt) * tiltK(this.cam.tilt), -80, 80), lon: v.lon, alt: clamp(alt, 0.07, 4.5) }, duration);
   }
   animateTo(target, duration = 800) {
     const from = { ...this.cam }, to = { ...this.cam, ...target };
@@ -305,7 +436,7 @@ export class View3D {
     const cn = new THREE.Vector3(...c).normalize();
     const spread = Math.max(...pts.map(p => Math.acos(clamp(cn.dot(new THREE.Vector3(...p)), -1, 1))));
     const alt = clamp(spread * 2.3 + 0.12, 0.12, 3.2);
-    this.animateTo({ lat: lat - 6 * Math.min(1, alt), lon, alt, tilt: alt > 1.6 ? 25 : EUROPE_CAM.tilt }, reduced ? 0 : 900);
+    this.animateTo({ lat: lat - 6 * Math.min(1, alt), lon, alt, tilt: alt > 1.6 ? 25 : ROUTE_TILT }, reduced ? 0 : 900);
   }
 
   _bindInput(dom) {
@@ -388,6 +519,14 @@ export class View3D {
   setQuality(q) { if (this.renderer) { this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q)); this.resize(); } }
 
   /** Project a world point to screen, with occlusion by the globe. */
+  /** Screen points along item i of list 'a' (announcements) or 'l' (leaks) at params us. */
+  flowPts(list, i, us) {
+    const g = list === 'l' ? this.leakGeom : this.actGeom, c = g && g[i];
+    if (!c || !this.camera) return null;
+    const W = this.el.clientWidth, H = this.el.clientHeight, C = this.camera.position;
+    return us.map(u => this._proj(along(c, u), W, H, C));
+  }
+
   _proj(p, W, H, C) {
     const v = new THREE.Vector3(p[0], p[1], p[2]).project(this.camera);
     let vis = v.z < 1 && v.z > -1;

@@ -2,10 +2,10 @@
 import { haversineKm } from './geo.js';
 
 export const COLORS = {
-  ocean: '#050E1A', land: '#102438', border: '#29455C', link: '#355A74', node: '#7199B7',
-  text: '#F3FBFF', muted: '#9EB7CC', panel: '#091627', outline: '#2A4256',
-  announce: '#29E3FF', suspect: '#FF664C', withdraw: '#A78BFA', unknown: '#94A3B8',
-  sevGreen: '#34D399', sevAmber: '#FBBF24', sevOrange: '#FF664C', sevRed: '#FF304F',
+  ocean: '#E0EAF2', land: '#F8FAFC', border: '#BDCFDC', link: '#A8BDD0', node: '#6B8DA9',
+  text: '#11233A', muted: '#425974', panel: '#FFFFFF', outline: '#C4D4E4',
+  announce: '#075FFF', suspect: '#E52265', withdraw: '#7C3AED', unknown: '#64748B',
+  sevGreen: '#15803D', sevAmber: '#B45309', sevOrange: '#EA580C', sevRed: '#B91C1C',
 };
 
 /** Display name for an AS: organisation, else registry AS name, else null. */

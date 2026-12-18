@@ -7,6 +7,7 @@
 import argparse
 import glob
 import json
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -56,11 +57,41 @@ def summary(builder, out=sys.stdout):
         lo = hi
 
 
-def run(stream, builder, out_path=None, verbose=True):
+def write_snapshot(builder, path, window_s=1800, activity=None, activity_top=4000):
+    """The builder's current state, for the live map: every open event plus the events that
+    closed in the last `window_s` seconds (stream time). Written atomically (tmp + rename),
+    so a reader never sees half a file."""
+    now = builder.now
+    total = len(builder.all_points)
+    evs = [e.to_dict(now, total) for e in builder.events
+           if e.end is None or (now is not None and e.end >= now - window_s)]
+    doc = {"meta": {"now": now, "total_points": total, "stats": dict(builder.stats),
+                    "written_utc": round(time.time(), 3), "window_s": window_s,
+                    "events_total": len(builder.events), "open": len(builder.open_events())},
+           "events": evs}
+    if activity is not None:     # busiest links touching Europe, for the map's background layer
+        doc["activity"] = activity.to_dict(activity_top, builder.region)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(doc, f, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def run(stream, builder, out_path=None, verbose=True, snapshot=None, snapshot_every=5.0,
+        snapshot_window=1800.0, activity=None, activity_top=4000):
     out = open(out_path, "w") if out_path else None
+    last_path = None
     closed_seen = set()
+    next_snap = time.monotonic() + snapshot_every
     try:
         for obs in stream:
+            if snapshot and time.monotonic() >= next_snap:
+                write_snapshot(builder, snapshot, snapshot_window, activity, activity_top)
+                next_snap = time.monotonic() + snapshot_every
+            # one count per announcement message: its prefixes share one as_path tuple
+            if activity is not None and obs.kind == "A" and obs.as_path is not last_path:
+                last_path = obs.as_path
+                activity.feed(obs.as_path, obs.ts)
             ev = builder.feed(obs)
             if ev is None:
                 continue
@@ -76,6 +107,8 @@ def run(stream, builder, out_path=None, verbose=True):
                 print(f"[open]   event {ev.id}: leaker AS{ev.leaker} at {utc(ev.start)}")
     except KeyboardInterrupt:
         print("\nstopped.")
+    if snapshot and builder.now is not None:
+        write_snapshot(builder, snapshot, snapshot_window, activity, activity_top)
     if out:
         for ev in builder.open_events():
             out.write(json.dumps(ev.to_dict(builder.now, len(builder.all_points))) + "\n")
@@ -84,6 +117,21 @@ def run(stream, builder, out_path=None, verbose=True):
             json.dump(dict(total_points=len(builder.all_points), now=builder.now,
                            stats=builder.stats), m)
     summary(builder)
+
+
+def _paced(stream, speed, sleep=time.sleep, clock=time.monotonic):
+    """Replay saved messages at `speed` times real time (1 = as they happened), so a recording
+    can drive the live map like a live feed, with no network."""
+    t0_ts = t0_wall = None
+    for obs in stream:
+        if t0_ts is None:
+            t0_ts, t0_wall = obs.ts, clock()
+        else:
+            wait = (obs.ts - t0_ts) / speed - (clock() - t0_wall)
+            while wait > 0:
+                sleep(min(wait, 1.0))
+                wait = (obs.ts - t0_ts) / speed - (clock() - t0_wall)
+        yield obs
 
 
 def _time_limited(stream, seconds):
@@ -203,8 +251,19 @@ def main(argv=None):
         p.add_argument("--join-window", type=int, default=900, help="seconds (default 900)")
         p.add_argument("--out", help="write events as JSON lines (+ .meta.json)")
         p.add_argument("--quiet", action="store_true")
+        p.add_argument("--snapshot", help="write the current events to this JSON file every few seconds "
+                                          "(read by map/live_server.py)")
+        p.add_argument("--snapshot-every", type=float, default=5.0, help="seconds between snapshots (default 5)")
+        p.add_argument("--snapshot-window", type=float, default=1800.0,
+                       help="closed events stay in the snapshot this many seconds (default 1800)")
+        p.add_argument("--activity-top", type=int, default=4000,
+                       help="busiest announcement links put in the snapshot for the map (0 = off)")
+        p.add_argument("--activity-half-life", type=float, default=300.0,
+                       help="seconds for a link's announcement count to fade by half (default 300)")
         if name == "replay":
-            p.add_argument("file", help="JSON lines of RIS Live `data` objects")
+            p.add_argument("file", help="JSON lines of RIS Live `data` objects (.jsonl or .jsonl.gz)")
+            p.add_argument("--speed", type=float,
+                           help="replay at this multiple of real time (1 = as recorded); default: as fast as possible")
         if name in ("live", "archive"):
             p.add_argument("--collectors", default="rrc00,rrc03,rrc12,rrc21")
         if name == "live":
@@ -258,13 +317,21 @@ def main(argv=None):
 
     if a.cmd == "replay":
         stream = sources.jsonl_file(a.file)
+        if a.speed:
+            stream = _paced(stream, a.speed)
     elif a.cmd == "live":
         stream = sources.ris_live(a.collectors.split(","), save_to=a.save)
         if a.minutes:
             stream = _time_limited(stream, a.minutes * 60)
     else:
         stream = sources.archive(a.start, a.end, a.collectors.split(","))
-    run(stream, builder, a.out, verbose=not a.quiet)
+    activity = None
+    if a.snapshot and a.activity_top:
+        from .activity import LinkActivity
+        activity = LinkActivity(a.activity_half_life)
+    run(stream, builder, a.out, verbose=not a.quiet, snapshot=a.snapshot,
+        snapshot_every=a.snapshot_every, snapshot_window=a.snapshot_window,
+        activity=activity, activity_top=a.activity_top)
 
 
 if __name__ == "__main__":

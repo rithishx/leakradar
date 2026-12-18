@@ -93,8 +93,12 @@ export class LaserOverlay {
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = '500 12px Inter, system-ui, sans-serif';
     for (const c of cityLabels) {
-      ctx.fillStyle = rgba(RGB.muted, 0.78 * P.brightness); ctx.fillText(c.text, c.x, c.y);
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(248,250,252,0.9)'; ctx.strokeText(c.text, c.x, c.y);
+      ctx.fillStyle = rgba(RGB.muted, 0.82 * P.brightness); ctx.fillText(c.text, c.x, c.y);
     }
+
+    // ---- live pulses (overview) -----------------------------------------
+    if (frame.flow && frame.flow.length) this._drawFlow(frame.flow, P);
 
     // ---- beams ----------------------------------------------------------
     const { hop, t, phase, done } = frame.prog;
@@ -109,7 +113,7 @@ export class LaserOverlay {
       // dim continuous track
       ctx.globalCompositeOperation = 'source-over';
       if (s.kind === 'unknown') ctx.setLineDash([3, 4]); else ctx.setLineDash([]);
-      ctx.strokeStyle = rgba(col, 0.36 * bright);
+      ctx.strokeStyle = rgba(col, 0.30 * bright);
       ctx.lineWidth = 1.25 * thick;
       strokeRange(ctx, s.pts, 0, 1);
       ctx.setLineDash([]);
@@ -118,40 +122,34 @@ export class LaserOverlay {
       if (upto <= 0) return;
       const fade = 1 - 0.45 * frame.withdraw;
       // lit section with a gentle glow
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = rgba(col, 0.13 * glow * fade); ctx.lineWidth = 7 * thick * glow;
+      ctx.strokeStyle = rgba(col, 0.10 * glow * fade); ctx.lineWidth = 7 * thick * glow;
       strokeRange(ctx, s.pts, 0, upto);
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.strokeStyle = rgba(col, 0.88 * bright * fade); ctx.lineWidth = 1.6 * thick;
+      ctx.strokeStyle = rgba(col, 0.92 * bright * fade); ctx.lineWidth = 1.8 * thick;
       strokeRange(ctx, s.pts, 0, upto);
 
       if (!active) return;
       // tapered tail: colour -> white towards the head, widening and brightening
       const u1 = t, u0 = Math.max(0, t - tailLen), N = 18;
-      ctx.globalCompositeOperation = 'lighter';
       for (let k = 0; k < N; k++) {
         const a = u0 + (u1 - u0) * k / N, b = u0 + (u1 - u0) * (k + 1) / N, f = (k + 1) / N;
-        ctx.strokeStyle = rgba(col, 0.16 * f * glow); ctx.lineWidth = (5 + 7 * f) * thick * glow;
+        ctx.strokeStyle = rgba(col, 0.09 * f * glow); ctx.lineWidth = (5 + 7 * f) * thick * glow;
         strokeRange(ctx, s.pts, a, b);
       }
-      ctx.globalCompositeOperation = 'source-over';
       for (let k = 0; k < N; k++) {
         const a = u0 + (u1 - u0) * k / N, b = u0 + (u1 - u0) * (k + 1) / N, f = (k + 1) / N;
-        ctx.strokeStyle = rgba(mix(col, WHITE, Math.pow(f, 2.2)), (0.25 + 0.75 * f) * bright);
-        ctx.lineWidth = (1.2 + 1.6 * f) * thick;
+        ctx.strokeStyle = rgba(mix(col, WHITE, 0.3 * Math.pow(f, 3)), (0.25 + 0.75 * f) * bright);
+        ctx.lineWidth = (1.4 + 1.6 * f) * thick;
         strokeRange(ctx, s.pts, a, b);
       }
       // head: soft bloom + white core
       const hp = at(s.pts, t);
       const vis = s.pts[Math.min(s.pts.length - 1, Math.round(t * (s.pts.length - 1)))][2];
       if (vis) {
-        ctx.globalCompositeOperation = 'lighter';
         const g = ctx.createRadialGradient(hp[0], hp[1], 0, hp[0], hp[1], 11 * glow);
-        g.addColorStop(0, rgba(WHITE, 0.55 * bright)); g.addColorStop(0.35, rgba(col, 0.35 * glow));
-        g.addColorStop(1, rgba(col, 0));
+        g.addColorStop(0, rgba(col, 0.30 * glow)); g.addColorStop(1, rgba(col, 0));
         ctx.fillStyle = g; ctx.beginPath(); ctx.arc(hp[0], hp[1], 11 * glow, 0, 7); ctx.fill();
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(hp[0], hp[1], 2.6 * thick, 0, 7); ctx.fill();
+        ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(hp[0], hp[1], 2.8 * thick, 0, 7); ctx.fill();
+        ctx.strokeStyle = rgba(col, 1); ctx.lineWidth = 1.4; ctx.stroke();
       }
     });
     ctx.globalCompositeOperation = 'source-over';
@@ -163,12 +161,10 @@ export class LaserOverlay {
       const a = Math.min(1, r.age / 900);
       const col = n.kind === 'suspect' ? RGB.suspect : RGB.announce;
       const rad = 6 + 22 * a;
-      ctx.globalCompositeOperation = 'lighter';
       const g = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, 26);
-      g.addColorStop(0, rgba(col, 0.26 * (1 - a) * glow)); g.addColorStop(1, rgba(col, 0));
+      g.addColorStop(0, rgba(col, 0.14 * (1 - a) * glow)); g.addColorStop(1, rgba(col, 0));
       ctx.fillStyle = g; ctx.beginPath(); ctx.arc(n.x, n.y, 26, 0, 7); ctx.fill();
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.strokeStyle = rgba(col, 0.75 * Math.pow(1 - a, 1.5)); ctx.lineWidth = 1.4;
+      ctx.strokeStyle = rgba(col, 0.6 * Math.pow(1 - a, 1.5)); ctx.lineWidth = 1.3;
       if (n.ring) this._ellipse(n, rad / 7); else { ctx.beginPath(); ctx.arc(n.x, n.y, rad, 0, 7); }
       ctx.stroke();
     }
@@ -184,13 +180,14 @@ export class LaserOverlay {
         this._ellipse(n, 1.9 * ns); ctx.stroke();
         ctx.strokeStyle = rgba(col, 0.95); ctx.lineWidth = 1.6;
         this._ellipse(n, 1.0 * ns); ctx.stroke();
-        ctx.fillStyle = rgba(col, 0.25); ctx.fill();
+        ctx.fillStyle = rgba(col, 0.16); ctx.fill();
         ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(n.x, n.y, 2.4 * ns, 0, 7); ctx.fill();
+        ctx.strokeStyle = rgba(col, 0.95); ctx.lineWidth = 1.2; ctx.stroke();
       } else {                                        // 2D: ring, dark gap, filled core
-        ctx.fillStyle = rgba(col, 0.18); ctx.beginPath(); ctx.arc(n.x, n.y, 9 * ns, 0, 7); ctx.fill();
+        ctx.fillStyle = rgba(col, 0.14); ctx.beginPath(); ctx.arc(n.x, n.y, 9 * ns, 0, 7); ctx.fill();
         ctx.strokeStyle = rgba(col, 0.95); ctx.lineWidth = 1.6;
         ctx.beginPath(); ctx.arc(n.x, n.y, 7 * ns, 0, 7); ctx.stroke();
-        ctx.fillStyle = COLORS.ocean; ctx.beginPath(); ctx.arc(n.x, n.y, 5.6 * ns, 0, 7); ctx.fill();
+        ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(n.x, n.y, 5.6 * ns, 0, 7); ctx.fill();
         ctx.fillStyle = rgba(col, 1); ctx.beginPath(); ctx.arc(n.x, n.y, 4 * ns, 0, 7); ctx.fill();
       }
     }
@@ -208,6 +205,35 @@ export class LaserOverlay {
       i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
     });
     ctx.closePath();
+  }
+
+  /** Moving pulses: a tail that brightens towards a glowing head. */
+  _drawFlow(list, P) {
+    const ctx = this.ctx, bright = P.brightness, thick = P.thickness, glow = P.glow;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.setLineDash([]);
+    for (const f of list) {
+      const pts = f.pts, n = pts.length;
+      if (n < 2 || f.a <= 0.01) continue;
+      const col = f.kind === 'suspect' ? RGB.suspect : RGB.announce;
+      for (let i = 1; i < n; i++) {
+        const p = pts[i - 1], q = pts[i];
+        if (!p[2] || !q[2]) continue;
+        const k = i / (n - 1);
+        ctx.strokeStyle = rgba(col, f.a * k * 0.85 * bright);
+        ctx.lineWidth = f.w * (0.45 + 0.55 * k) * thick;
+        ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+      }
+      const h = pts[n - 1];
+      if (!h[2]) continue;
+      ctx.fillStyle = rgba(col, 0.16 * f.a * glow);
+      ctx.beginPath(); ctx.arc(h[0], h[1], f.r * 2.8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = rgba(WHITE, f.a);
+      ctx.beginPath(); ctx.arc(h[0], h[1], f.r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = rgba(col, f.a * bright); ctx.lineWidth = 1; ctx.stroke();
+    }
+    ctx.restore();
   }
 
   _placeNodeLabel(n, boxes) {
@@ -247,7 +273,7 @@ export class LaserOverlay {
       ctx.font = k === 'name' ? '650 15px Inter, system-ui, sans-serif'
                               : '500 11px "JetBrains Mono", ui-monospace, Menlo, monospace';
       const txt = k === 'name' ? L.name : L.sub;
-      ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(5,14,26,0.85)'; ctx.strokeText(txt, cx, y);
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(248,250,252,0.92)'; ctx.strokeText(txt, cx, y);
       ctx.fillStyle = k === 'name' ? COLORS.text : COLORS.muted; ctx.fillText(txt, cx, y);
     }
   }

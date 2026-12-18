@@ -5,3 +5,4 @@ __pycache__/
 samples/demo_events.jsonl
 out/
 *.zip
+.DS_Store

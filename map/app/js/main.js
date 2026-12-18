@@ -4,6 +4,7 @@ import { createStore, loadPrefs, savePrefs, DEFAULT_PREFS } from './state.js';
 import { buildRoute, simRoute, routeTiming, neighbourhood, asLabel } from './route.js';
 import { haversineKm } from './geo.js';
 import { LaserOverlay } from './laser.js';
+import { Flow } from './flow.js';
 import { View2D } from './map2d.js';
 
 const $ = s => document.querySelector(s);
@@ -84,10 +85,11 @@ async function main() {
   const prefs = loadPrefs(localStorage);
   if (params.get('mode') === '3d' || params.get('mode') === '2d') prefs.mode = params.get('mode');
   const store = createStore({
-    selected: data.events.length ? data.events.find(e => !e.brief)?.id ?? data.events[0].id : null,
+    // live: open on the overview of every current leak; archive: on the top incident, as before
+    selected: data.meta.live ? null : data.events.length ? data.events.find(e => !e.brief)?.id ?? data.events[0].id : null,
     pathIndex: 0, demo: params.has('demo'), repeat: false,
     focus: null, focusDepth: 1, country: null,
-    layers: { propagation: true, topology: true, impact: true, observers: true, cities: true },
+    layers: { propagation: true, topology: true, impact: true, observers: true, cities: true, announcements: true },
     filters: { sustained: true, country: '', from: '', to: '' },
   });
   const clock = new PlaybackClock();
@@ -105,6 +107,7 @@ async function main() {
   try { await views['2d'].view.init(); }
   catch (e) { renderFallback(data, `The 2D map failed to start (${e.message}).`); return; }
   let route = null, timing = null, rings = [], endedAt = null, impact = null, focusSet = null;
+  const flow = new Flow();          // live overview: moving pulses on announcement links and leaks
   let mode = '2d', switching = false, needsDraw = true, disposeTimer = null, drawerWanted = false;
   const dprCap = () => ({ high: 2, balanced: 1.5, low: 1 }[prefs.quality] || Math.min(2, window.devicePixelRatio || 1));
 
@@ -125,7 +128,8 @@ async function main() {
       }
       g.onInput(() => { if (prefs.drift) { g.drift = false; } });
       g.onPick = (x, y) => { const ll = g.pickLatLon(x, y); if (ll) { const cc = countryAt(data, ll[0], ll[1]); if (cc) store.set({ country: cc }); } };
-      g.setRoute(route); g.setImpact(impact); g.setFocus(focusSet); g.setPrefs(viewPrefs());
+      g.setRoute(route); g.setImpact(impact); g.setFocus(focusSet); g.setPrefs(viewPrefs()); g.setOverview(overviewItems());
+      g.setActivity(activityItems(), store.get().demo || store.get().selected != null);
       v.view = g; v.loading = null; sizeAll();
       return g;
     })();
@@ -164,13 +168,14 @@ async function main() {
       v.view.update(now, dt);
       if (v.view.moved || v.view.drift || needsDraw || clock.playing || rings.length) v.view.render();
     }
-    const active = clock.playing || rings.length || needsDraw || v.view.moved || (endedAt && now - endedAt < 1800) || switching;
+    const active = clock.playing || rings.length || needsDraw || v.view.moved || (endedAt && now - endedAt < 1800) || switching || flow.alive;
     if (!active) return;
     const lay = store.get().layers;
     const fr = v.view.frame(lay.cities ? data.cities : []);
     if (!lay.propagation) { fr.segs = []; fr.nodes = []; }
     if (lay.observers) for (const n of fr.nodes) if (n.role === 'peer' && n.sub && !route.simulation) n.sub += ' · observer';
     const withdraw = route && route.withdrawn && !clock.loop && endedAt && !reduced ? Math.min(1, (now - endedAt) / 1600) * 0.9 : 0;
+    fr.flow = flow.alive && v.view.flowPts ? flow.screen(now, (l, i, us) => v.view.flowPts(l, i, us)) : null;
     v.laser.draw({ ...fr, prog: clock.state, reduced, withdraw,
                    arrivals: rings.map(r => ({ hop: r.hop, age: now - r.t0 })), prefs: drawPrefs(), mode: k });
     if (k === '2d') v.view.moved = false;
@@ -184,6 +189,7 @@ async function main() {
     if (!document.hidden) {
       if (!reduced) clock.tick(dt);
       rings = rings.filter(r => now - r.t0 < 950);
+      if (!reduced) flow.tick(now, dt); else if (flow.alive) flow.pulses = [];
       loop.tick(now, dt);
       needsDraw = false;
       uiAcc += dt; if (uiAcc > 66) { uiAcc = 0; syncTimeline(); }
@@ -202,6 +208,47 @@ async function main() {
     impact = s.demo ? null : (s.selected != null ? Object.fromEntries(Object.entries(data.byId.get(s.selected).regions).map(([cc, r]) => [cc, r[0]])) : overviewImpact());
     for (const k of ['2d', '3d']) views[k].view && views[k].view.ready !== false && views[k].view.setImpact(impact);
   }
+  // overview: with no incident selected, both views draw every filtered leak's suspect hop
+  function overviewItems() {
+    const s = store.get();
+    if (s.demo || s.selected != null) return null;
+    const out = [], now = data.meta.live ? data.meta.live.stream_now : null;
+    for (const e of filteredEvents()) {
+      const p = e.paths.find(q => q.suspect_edge && data.asPos[q.suspect_edge[0]] && data.asPos[q.suspect_edge[1]]);
+      if (p) {
+        const a = data.asPos[p.suspect_edge[0]], b = data.asPos[p.suspect_edge[1]];
+        out.push({ id: e.id, key: e.id, a, b, s: e.best || 0, km: haversineKm(a, b),
+                   fresh: now != null && e.start != null && e.start >= now - FRESH_S });
+      }
+    }
+    return out;
+  }
+  function applyOverview() {
+    const items = overviewItems();
+    for (const k of ['2d', '3d']) views[k].view && views[k].view.setOverview && views[k].view.setOverview(items);
+    flow.set('l', items);
+    applyActivity();
+  }
+  // live announcements: the busiest links in the feed, behind the leaks (live bundles only)
+  const FRESH_S = 120;
+  function activityItems() {
+    const A = data.activity;
+    if (!A || !A.links || !A.links.length) return null;
+    // w: 0 = least busy link shown, 1 = busiest (log scale, the counts span several decades)
+    const hi = Math.log1p(A.links[0][2]), lo = Math.log1p(A.links[A.links.length - 1][2]), span = hi - lo || 1;
+    return A.links.filter(l => data.asPos[l[0]] && data.asPos[l[1]])
+      .map(l => ({ a: data.asPos[l[0]], b: data.asPos[l[1]], w: Math.max(0, Math.min(1, (Math.log1p(l[2]) - lo) / span)),
+                   key: `${l[0]}-${l[1]}`, perMin: l[3], share: l.length > 5 ? l[5] : null,
+                   km: haversineKm(data.asPos[l[0]], data.asPos[l[1]]) }));
+  }
+  function applyActivity() {
+    const s = store.get(), items = activityItems(), dim = s.demo || s.selected != null;
+    for (const k of ['2d', '3d']) views[k].view && views[k].view.setActivity && views[k].view.setActivity(items, dim);
+    flow.set('a', items);
+    flow.dim = dim;                                  // a route is shown: no new pulses, old ones fade
+    flow.enable('a', s.layers.announcements !== false);
+    needsDraw = true;
+  }
   function applySelection({ fit = true } = {}) {
     const s = store.get();
     const ev = s.selected != null ? data.byId.get(s.selected) : null;
@@ -215,7 +262,7 @@ async function main() {
       if (reduced) { clock.seek(timing ? timing.total : 0); clock.pause(); } else clock.play();
     }
     for (const k of ['2d', '3d']) views[k].view && views[k].view.setRoute(route);
-    applyImpact();
+    applyImpact(); applyOverview();
     $('#simBadge').hidden = !s.demo;
     $('#demoBtn').setAttribute('aria-pressed', String(s.demo));
     app.classList.toggle('demo', s.demo);
@@ -230,8 +277,8 @@ async function main() {
     if (s.selected !== p.selected || s.pathIndex !== p.pathIndex || s.demo !== p.demo) applySelection();
     if (s.repeat !== p.repeat) { clock.loop = s.demo || s.repeat; $('#tRepeat').setAttribute('aria-pressed', String(s.repeat)); }
     if (s.focus !== p.focus || s.focusDepth !== p.focusDepth) applyFocus();
-    if (s.layers !== p.layers) { for (const k of ['2d', '3d']) views[k].view && views[k].view.setPrefs(viewPrefs()); renderLayers(); }
-    if (s.filters !== p.filters) { renderIncidentList(); if (s.selected == null) applyImpact(); }
+    if (s.layers !== p.layers) { for (const k of ['2d', '3d']) views[k].view && views[k].view.setPrefs(viewPrefs()); flow.enable('a', s.layers.announcements !== false); renderLayers(); }
+    if (s.filters !== p.filters) { renderIncidentList(); if (s.selected == null) { applyImpact(); applyOverview(); renderTicks(); } }
     if (s.country !== p.country) renderCountry();
     needsDraw = true;
   });
@@ -253,7 +300,8 @@ async function main() {
     el.innerHTML = `
       <div class="pop-head"><strong class="mono">AS${s.focus}</strong><button class="x" id="focusClose" aria-label="Clear ASN focus">✕</button></div>
       <div>${esc(asLabel(a) || 'No registry name')}</div>
-      <div class="note">${a.cc ? `${esc(a.country || a.cc)} · registration country, location approximate` : 'No registration country: not placed on the map'}</div>
+      <div class="note">${a.loc === 'city' ? `${esc(a.city || '')}${a.cc ? ` · registered in ${esc(a.country || a.cc)}` : ''} · home city from PeeringDB, location approximate`
+        : a.cc ? `${esc(a.country || a.cc)} · registration country, location approximate` : 'No registration country: not placed on the map'}</div>
       <div class="actions" role="group" aria-label="Neighbourhood depth">
         ${[1, 2, 3].map(d => `<button class="btn" data-depth="${d}" aria-pressed="${s.focusDepth === d}">${d} hop${d > 1 ? 's' : ''}</button>`).join('')}
       </div>
@@ -319,7 +367,7 @@ async function main() {
       el.innerHTML = `<div class="pop-head"><h2 id="drawerTitle">Simulation route</h2><button class="x" id="dClose" aria-label="Close details">✕</button></div>
         <p class="warn">SIMULATION · visual test only. These ASNs (64512–64515) are private-use numbers and none of this is measured data.</p>
         <section><h3>Announcement order</h3>${pathChips(route)}</section>
-        <section><p class="note">Dublin → London → Frankfurt are announcements (cyan). Frankfurt → Warsaw is a simulated suspect export (orange). Timing loops on purpose in demo mode.</p></section>
+        <section><p class="note">Dublin → London → Frankfurt are announcements (blue). Frankfurt → Warsaw is a simulated suspect export (rose). Timing loops on purpose in demo mode.</p></section>
         <div class="actions"><button class="btn" id="dReplay">Replay</button><button class="btn" id="dFit">Fit</button><button class="btn" id="dExit">Leave demo</button></div>`;
       $('#dClose').onclick = () => { drawerWanted = false; el.hidden = true; };
       $('#dReplay').onclick = () => { clock.restart(); clock.play(); };
@@ -377,7 +425,7 @@ async function main() {
       <div class="actions"><button class="btn" id="dReplay">Replay</button><button class="btn" id="dFit">Fit</button>
         <button class="btn" id="dCopy">Copy path</button><button class="btn" id="dFull" aria-expanded="false">Full details</button></div>
       <pre id="dJson" class="raw" hidden style="white-space:pre-wrap;margin-top:8px;max-height:260px;overflow:auto"></pre>`;
-    $('#dClose').onclick = () => { drawerWanted = false; el.hidden = true; };
+    $('#dClose').onclick = () => { drawerWanted = false; el.hidden = true; store.set({ selected: null, pathIndex: 0 }); if (mode === '3d') views['3d'].view.resetEurope(reduced); };
     $('#dReplay').onclick = () => { clock.restart(); clock.play(); };
     $('#dFit').onclick = () => views[mode].view.fitRoute(route, reduced);
     $('#dCopy').onclick = async () => {
@@ -431,6 +479,7 @@ async function main() {
     el.querySelectorAll('[data-asn]').forEach(b => { b.onclick = () => focusAsn(+b.dataset.asn); });
   }
   views['2d'].view.onCountry = cc => store.set({ country: cc });
+  views['2d'].view.onEvent = id => store.set({ selected: id, pathIndex: 0, demo: false });
   views['2d'].view.onAsn = asn => focusAsn(asn);
 
   // ---- search -------------------------------------------------------------------------
@@ -499,6 +548,11 @@ async function main() {
     else if (route) {
       const e = data.byId.get(s.selected);
       $('#tObs').textContent = `Observed ${fmtUTC(e.start)}–${e.end ? fmtUTC(e.end) : 'open'} UTC · ${fmtDur(e.duration_s)} · replay timing illustrative`;
+    } else {
+      const n = (overviewItems() || []).length, A = data.activity;
+      const ann = A && A.links ? ` · ${A.links.length.toLocaleString('en')} busiest announcement links` : '';
+      $('#tHop').textContent = '';
+      $('#tObs').textContent = `Overview · ${n} suspected leak${n === 1 ? '' : 's'} in red${ann} · click a red leak for its route`;
     }
   }
   function syncTimeline() {
@@ -521,6 +575,7 @@ async function main() {
       ${row('impact', 'Regional impact', 'Country shading from the pipeline score')}
       ${row('observers', 'Observation points', 'Marks the observing peer of each path')}
       ${row('cities', 'City labels', 'Natural Earth populated places')}
+      ${row('announcements', 'Live announcements', data.activity ? 'Busiest links in the RIS Live feed, brighter = more updates; fades over minutes' : 'Live mode only', !data.activity)}
       <label><input type="checkbox" disabled><span>ASPA<span class="why">${esc(data.meta.notes.aspa)}</span></span></label>
       <label><input type="checkbox" disabled><span>RPKI<span class="why">${esc(data.meta.notes.rpki)}</span></span></label>`;
     el.querySelector('[data-close]').onclick = () => { el.hidden = true; $('#layBtn').setAttribute('aria-expanded', 'false'); };
@@ -564,23 +619,45 @@ async function main() {
 
   // ---- legend ---------------------------------------------------------------------------
   $('#legendMore').innerHTML = `
-    <span class="key"><i class="beam" style="--c:#A78BFA"></i>Withdrawn (route ended)</span>
+    <span class="key"><i class="beam" style="--c:#7C3AED"></i>Withdrawn (route ended)</span>
     <span class="key"><i class="dash"></i>Unknown link or unlocated hop</span>
-    <span class="key"><i class="beam" style="--c:#355A74;box-shadow:none"></i>Observed adjacency (inactive)</span>
-    <span class="key"><i class="swatch" style="background:#7199B7;border-radius:50%;width:9px;height:9px"></i>AS, registration country</span>
+    <span class="key"><i class="beam" style="--c:#A8BDD0;box-shadow:none"></i>Observed adjacency (inactive)</span>
+    ${Object.values(data.ases).some(a => a.loc === 'city')
+      ? `<span class="key"><i class="swatch" style="background:#6B8DA9;border-radius:50%;width:9px;height:9px"></i>AS at its home city (PeeringDB)</span>
+         <span class="key"><i class="swatch" style="background:none;border:1px solid #6B8DA9;border-radius:50%;width:9px;height:9px"></i>AS not in PeeringDB, at its registration country</span>`
+      : `<span class="key"><i class="swatch" style="background:#6B8DA9;border-radius:50%;width:9px;height:9px"></i>AS, registration country</span>`}
     <div><div class="note">Regional impact (pipeline score, per country)</div>
       <div style="display:flex;align-items:center;gap:6px"><span class="mono note">0</span><span class="ramp"></span><span class="mono note">100</span>
-      <span class="swatch" style="background:#102438"></span><span class="note">no measurement</span></div></div>
-    <div class="note">Severity bands: none defined by the pipeline, so scores are shown as numbers. Suspicion (orange beam) and score (country shading) are separate.</div>
+      <span class="swatch" style="background:#F8FAFC"></span><span class="note">no measurement</span></div></div>
+    <div class="note">Severity bands: none defined by the pipeline, so scores are shown as numbers. Suspicion (rose beam) and score (country shading) are separate.</div>
+    ${data.meta.live ? `<div class="note">Live overview: blue links are the busiest announcement links touching Europe in the last few minutes (brighter = more updates). Red = suspected leak (thicker = higher score; ring = started in the last ${FRESH_S / 60} min). Click a red leak for its route.</div>` : ''}
     <div class="note">Arcs are schematic control-plane adjacencies, not packet or fibre paths. AS positions are approximate (country of registration). Replay timing is illustrative.</div>`;
   $('#legendBtn').onclick = () => { const m = $('#legendMore'); m.hidden = !m.hidden; $('#legendBtn').setAttribute('aria-expanded', String(!m.hidden)); };
 
   // ---- top right -------------------------------------------------------------------------
-  const M = data.meta;
-  $('#connText').textContent = M.session_start
-    ? `Archive · ${M.source} · ${fmtDate(M.session_start)} ${fmtUTC(M.session_start).slice(0, 5)}–${fmtUTC(M.session_end).slice(0, 5)} UTC`
-    : `Archive · ${M.source}`;
-  $('#conn').title = 'Offline: reading the pipeline output file. There is no live connection in this build.';
+  const isLive = !!data.meta.live;          // served by map/live_server.py
+  let liveOn = isLive, liveBusy = false;
+  function renderConn() {
+    const M = data.meta, L = M.live;
+    const range = M.session_start
+      ? `${fmtDate(M.session_start)} ${fmtUTC(M.session_start).slice(0, 5)}–${fmtUTC(M.session_end).slice(0, 5)} UTC` : '';
+    const dot = $('#conn .dot');
+    if (!L) {
+      $('#connText').textContent = range ? `Archive · ${M.source} · ${range}` : `Archive · ${M.source}`;
+      $('#conn').title = 'Offline: reading the pipeline output file. There is no live connection in this build.';
+      return;
+    }
+    const age = L.snapshot_written_utc ? Math.max(0, Math.round(Date.now() / 1000 - L.snapshot_written_utc)) : null;
+    const stale = age != null && age > 30;
+    const state = L.waiting ? 'Live · waiting for data' : !liveOn ? 'Live · paused' : stale ? 'Live · no new data' : 'Live';
+    $('#connText').textContent = `${state} · ${M.source.replace(' (live)', '')}${range ? ' · ' + range : ''}`
+      + (age != null ? ` · updated ${age} s ago` : '');
+    $('#conn').title = L.waiting ? 'No data yet: start bash scripts/collect_live.sh (or scripts/replay_live.sh).'
+      : 'Live data from map/live_server.py, checked every 5 s. Live scores have no 95% interval; the cut-off is provisional.';
+    const on = liveOn && !stale && !L.waiting;
+    if (dot) { dot.style.background = on ? 'var(--sus)' : ''; dot.style.boxShadow = on ? '0 0 8px var(--sus)' : ''; }
+  }
+  renderConn();
   $('#demoBtn').onclick = () => store.set({ demo: !store.get().demo });
   $('#fsBtn').onclick = () => { document.fullscreenElement ? document.exitFullscreen() : app.requestFullscreen && app.requestFullscreen().catch(() => {}); };
 
@@ -607,7 +684,9 @@ async function main() {
     const prev = mode, out = views[prev], inn = views[next];
     const v = out.view.getView();
     if (next === '3d') { clearTimeout(disposeTimer); await ensure3D(); }
-    inn.view.setView(v, 0);
+    // the 3D overview shows the whole globe; with a route selected, follow the 2D view as before
+    if (next === '3d' && store.get().selected == null && !store.get().demo) inn.view.resetEurope(true);
+    else inn.view.setView(v, 0);
     inn.view.resume(); inn.view.setRoute(route); inn.view.setImpact(impact); inn.view.setFocus(focusSet); inn.view.setPrefs(viewPrefs());
     inn.el.classList.add('fading-in'); inn.el.classList.remove('off');
     sizeAll();
@@ -647,6 +726,66 @@ async function main() {
   });
   reducedMQ.addEventListener('change', e => { reduced = e.matches; if (reduced && timing) { clock.seek(timing.total); clock.pause(); } needsDraw = true; });
   document.addEventListener('visibilitychange', () => { last = performance.now(); });
+
+  // ---- live updates ----------------------------------------------------------------------------
+  // With map/live_server.py, the app asks for data/live.json every 5 s and merges each newer
+  // snapshot in place: incident list, country colours and the open detail panel update, while the
+  // current replay and selection are kept. New ASes get positions; the faint background network
+  // is drawn once at load, so its new links appear after a reload. History pauses the updates.
+  function setLiveMode(on) {
+    liveOn = on;
+    $('#liveBtn').setAttribute('aria-pressed', String(on));
+    $('#histBtn').setAttribute('aria-pressed', String(!on));
+    $('#tLive').disabled = on;
+    renderConn();
+    if (on) pullLive();
+  }
+  async function pullLive() {
+    if (!liveOn || liveBusy) return;
+    liveBusy = true;
+    try {
+      const r = await fetch('data/live.json', { cache: 'no-store' });
+      if (r.ok) {
+        const b = await r.json(), was = data.meta.live || {}, now = (b.meta && b.meta.live) || {};
+        if (liveOn && (now.snapshot_written_utc !== was.snapshot_written_utc || now.events_in_snapshot !== was.events_in_snapshot)) applyLive(b);
+      }
+    } catch { /* server restarting or busy: try again on the next tick */ }
+    liveBusy = false;
+  }
+  function applyLive(b) {
+    const s = store.get();
+    for (const [asn, a] of Object.entries(b.ases)) { data.ases[asn] = a; if (a.pos) data.asPos[asn] = a.pos; }
+    const kept = s.selected != null && !b.events.some(e => e.id === s.selected) ? data.byId.get(s.selected) : null;
+    data.events = kept ? [...b.events, kept] : b.events;        // the incident on screen never disappears
+    data.byId = new Map(data.events.map(e => [e.id, e]));
+    data.edges = b.edges; data.hegemony = b.hegemony; data.meta = b.meta; data.activity = b.activity;
+    const have = new Set([...fc.options].map(o => o.value));
+    [...new Set(data.events.flatMap(e => Object.keys(e.regions)))].sort().forEach(cc => {
+      if (!have.has(cc)) { const o = document.createElement('option'); o.value = cc; o.textContent = `${data.ccName[cc] || cc}`; fc.appendChild(o); }
+    });
+    if (data.meta.session_start) {
+      $('#fFrom').min = $('#fTo').min = fmtUTC(data.meta.session_start); $('#fFrom').max = $('#fTo').max = fmtUTC(data.meta.session_end);
+    }
+    const ev = s.selected != null ? data.byId.get(s.selected) : null;
+    if (!s.demo && route && ev && route.pathIndex >= ev.paths.length) applySelection({ fit: false });
+    else { applyImpact(); applyOverview(); renderIncidentList(); if (!s.demo) { renderDrawer(); renderTicks(); } }
+    if (s.country) renderCountry();
+    renderConn();
+    needsDraw = true;
+  }
+  if (isLive) {
+    const lb = $('#liveBtn');
+    lb.disabled = false; lb.removeAttribute('aria-disabled');
+    lb.title = 'Live: new events from the running collection, checked every 5 s';
+    lb.onclick = () => setLiveMode(true);
+    $('#histBtn').title = 'Pause live updates and keep the current data';
+    $('#histBtn').onclick = () => setLiveMode(false);
+    $('#tLive').title = 'Back to live updates';
+    $('#tLive').onclick = () => setLiveMode(true);
+    setLiveMode(true);
+    setInterval(pullLive, 5000);
+    setInterval(renderConn, 1000);
+  }
 
   // ---- start --------------------------------------------------------------------------------------
   renderLayers(); renderSettings(); syncToggle(); syncPlayButtons();

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>CS 5 · European BGP route leak observatory</title>
-<meta name="claude:search" content="Interactive map of BGP route leaks affecting Europe, from the CS 5 LeakRadar student project. Switch between a dark 2D Midnight Laser map and a 3D Orbital Earth globe with night lights; travelling laser beams replay each leaked announcement hop by hop, cyan for announcements and orange-red for the suspected export. Incident list, ASN search, regional impact shading and a details drawer.">
+<meta name="claude:search" content="Interactive map of BGP route leaks affecting Europe, from the CS 5 LeakRadar student project. Switch between a light 2D Porcelain map and a 3D Minimalist Relief globe; travelling laser beams replay each leaked announcement hop by hop, electric blue for announcements and rose for the suspected export. Incident list, ASN search, regional impact shading and a details drawer.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%225%22 fill=%22%2329E3FF%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
@@ -20,7 +20,7 @@
   <!-- top left: brand, region, search, incidents -->
   <div class="corner tl">
     <div class="panel brand">
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g fill="none" stroke="#29E3FF" stroke-width="1.6"><circle cx="12" cy="4.5" r="2.2"/><circle cx="4.5" cy="18" r="2.2"/><circle cx="19.5" cy="18" r="2.2"/><path d="M11 6.5 5.8 16M13 6.5 18.2 16M6.8 18h10.4"/></g></svg>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g fill="none" stroke="#075FFF" stroke-width="1.6"><circle cx="12" cy="4.5" r="2.2"/><circle cx="4.5" cy="18" r="2.2"/><circle cx="19.5" cy="18" r="2.2"/><path d="M11 6.5 5.8 16M13 6.5 18.2 16M6.8 18h10.4"/></g></svg>
       <span class="brand-name">BGP</span>
       <span class="sep"></span>
       <label class="sr-only" for="region">Region</label>
@@ -81,8 +81,8 @@
   <div class="corner bl">
     <div class="panel legend" id="legend">
       <button id="legendBtn" class="legend-row" aria-expanded="false" aria-controls="legendMore">
-        <span class="key"><i class="beam" style="--c:#29E3FF"></i>Announcement</span>
-        <span class="key"><i class="beam" style="--c:#FF664C"></i>Suspected export</span>
+        <span class="key"><i class="beam" style="--c:#075FFF"></i>Announcement</span>
+        <span class="key"><i class="beam" style="--c:#E52265"></i>Suspected export</span>
         <span class="more" aria-hidden="true">▾</span>
       </button>
       <div id="legendMore" class="legend-more" hidden></div>

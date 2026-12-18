@@ -1,6 +1,7 @@
 // 2D "Midnight Laser" view: MapLibre GL with a data-only style (no tiles, no keys).
 import { COLORS } from './route.js';
 import { curve2D } from './geo.js';
+import { along } from './flow.js';
 
 const EUROPE_VIEW = { center: [10.0, 51.0], zoom: 3.75 };
 
@@ -24,8 +25,11 @@ export class View2D {
         geometry: { type: 'LineString', coordinates: curve2D(asPos[a], asPos[b], 16, 0.14) },
       }));
     this.linkIndex = new Map(links.map(f => [`${f.properties.a}-${f.properties.b}`, f.id]));
+    // c = 1: placed at a known city (PeeringDB) or no city data at all; 0: country fallback, drawn hollow
+    const anyCity = Object.values(data.ases).some(a => a.loc === 'city');
     const nodes = Object.entries(asPos).map(([asn, p]) => ({
-      type: 'Feature', properties: { asn: +asn }, geometry: { type: 'Point', coordinates: [p[1], p[0]] },
+      type: 'Feature', properties: { asn: +asn, c: !anyCity || (data.ases[asn] && data.ases[asn].loc === 'city') ? 1 : 0 },
+      geometry: { type: 'Point', coordinates: [p[1], p[0]] },
     }));
 
     this.map = new maplibregl.Map({
@@ -38,6 +42,9 @@ export class View2D {
           nodes: { type: 'geojson', data: { type: 'FeatureCollection', features: nodes },
                    cluster: true, clusterRadius: 18, clusterMaxZoom: 5 },
           focus: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+          activity: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+          leaks: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+          leakers: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
         },
         layers: [
           { id: 'ocean', type: 'background', paint: { 'background-color': COLORS.ocean } },
@@ -45,22 +52,48 @@ export class View2D {
           { id: 'impact', type: 'fill', source: 'countries',
             paint: {
               'fill-color': ['interpolate', ['linear'], ['coalesce', ['feature-state', 'v'], 0],
-                0, '#14324b', 15, '#18476a', 35, '#1f6a8c', 60, '#2a95b0', 100, '#46c9d8'],
+                0, '#D7EAEA', 15, '#BCDDDC', 35, '#8DC3C2', 60, '#4F9FA1', 100, '#1F6F75'],
               'fill-opacity': ['case', ['==', ['coalesce', ['feature-state', 'v'], -1], -1], 0, 0.55],
             } },
           { id: 'borders', type: 'line', source: 'countries',
-            paint: { 'line-color': COLORS.border, 'line-width': ['interpolate', ['linear'], ['zoom'], 2, 0.4, 6, 0.9] } },
+            paint: { 'line-color': COLORS.border, 'line-width': ['interpolate', ['linear'], ['zoom'], 2, 0.45, 6, 1.0] } },
           { id: 'links', type: 'line', source: 'links',
-            paint: { 'line-color': COLORS.link, 'line-width': 0.6,
-                     'line-opacity': ['case', ['boolean', ['feature-state', 'dim'], false], 0.06,
-                                      ['boolean', ['feature-state', 'hi'], false], 0.85, 0.30] } },
+            paint: { 'line-color': COLORS.link, 'line-width': 0.7,
+                     'line-opacity': ['case', ['boolean', ['feature-state', 'dim'], false], 0.10,
+                                      ['boolean', ['feature-state', 'hi'], false], 0.95, 0.38] } },
           { id: 'clusters', type: 'circle', source: 'nodes', filter: ['has', 'point_count'],
-            paint: { 'circle-color': COLORS.node, 'circle-opacity': 0.55,
-                     'circle-radius': ['interpolate', ['linear'], ['get', 'point_count'], 2, 2.6, 50, 6] } },
+            paint: { 'circle-color': COLORS.node, 'circle-opacity': 0.6,
+                     'circle-radius': ['interpolate', ['linear'], ['get', 'point_count'], 2, 2.6, 50, 6],
+                     'circle-stroke-color': '#FFFFFF', 'circle-stroke-width': 0.6 } },
           { id: 'nodes', type: 'circle', source: 'nodes', filter: ['!', ['has', 'point_count']],
-            paint: { 'circle-color': COLORS.node, 'circle-radius': 1.8, 'circle-opacity': 0.8 } },
+            paint: { 'circle-color': COLORS.node, 'circle-radius': 1.8,
+                     'circle-opacity': ['case', ['==', ['get', 'c'], 1], 0.9, 0],
+                     'circle-stroke-color': COLORS.node, 'circle-stroke-opacity': 0.8,
+                     'circle-stroke-width': ['case', ['==', ['get', 'c'], 1], 0, 0.8] } },
           { id: 'focus-nodes', type: 'circle', source: 'focus',
-            paint: { 'circle-color': COLORS.announce, 'circle-radius': 2.6, 'circle-opacity': 0.9 } },
+            paint: { 'circle-color': COLORS.announce, 'circle-radius': 2.6, 'circle-opacity': 0.9,
+                     'circle-stroke-color': '#FFFFFF', 'circle-stroke-width': 0.8 } },
+          // live announcements: busiest links in the feed, brighter and wider = more updates
+          { id: 'activity', type: 'line', source: 'activity', layout: { 'line-cap': 'round' },
+            paint: { 'line-color': COLORS.announce, 'line-blur': 0.4,
+                     'line-width': ['interpolate', ['linear'], ['get', 'w'], 0, 0.3, 1, 1.5],
+                     'line-opacity': ['get', 'o'] } },
+          // overview: every current leak's suspect hop (shown when no incident is selected)
+          { id: 'leaks-glow', type: 'line', source: 'leaks', layout: { 'line-cap': 'round' },
+            paint: { 'line-color': COLORS.suspect, 'line-blur': 5,
+                     'line-width': ['interpolate', ['linear'], ['get', 's'], 0, 5, 100, 14],
+                     'line-opacity': ['interpolate', ['linear'], ['get', 's'], 0, 0.10, 100, 0.32] } },
+          { id: 'leaks', type: 'line', source: 'leaks', layout: { 'line-cap': 'round' },
+            paint: { 'line-color': COLORS.suspect,
+                     'line-width': ['interpolate', ['linear'], ['get', 's'], 0, 1.3, 30, 2.6, 100, 5],
+                     'line-opacity': ['interpolate', ['linear'], ['get', 's'], 0, 0.55, 30, 0.85, 100, 1] } },
+          { id: 'leakers', type: 'circle', source: 'leakers',
+            paint: { 'circle-color': COLORS.suspect, 'circle-opacity': 0.95,
+                     'circle-radius': ['interpolate', ['linear'], ['get', 's'], 0, 2.5, 100, 7],
+                     'circle-stroke-color': '#FFFFFF', 'circle-stroke-width': 1.2 } },
+          { id: 'leakers-fresh', type: 'circle', source: 'leakers', filter: ['==', ['get', 'fresh'], 1],
+            paint: { 'circle-radius': 11, 'circle-opacity': 0, 'circle-stroke-color': COLORS.suspect,
+                     'circle-stroke-width': 1.6, 'circle-stroke-opacity': 0.9 } },
         ],
       },
       center: EUROPE_VIEW.center, zoom: EUROPE_VIEW.zoom,
@@ -74,19 +107,33 @@ export class View2D {
     this.map.on('move', mark);
     this.map.on('resize', mark);
     for (const ev of ['mousedown', 'touchstart', 'wheel']) this.map.on(ev, () => this.inputHandlers.forEach(f => f()));
+    // a click on an overview leak wins over the country or AS underneath it
+    const onLeak = e => this.map.getLayer('leaks') &&
+      this.map.queryRenderedFeatures(e.point, { layers: ['leaks', 'leakers'] }).length > 0;
     this.map.on('click', 'land', e => {
       const f = e.features && e.features[0];
-      if (f && this.onCountry) this.onCountry(f.properties.cc);
+      if (f && this.onCountry && !onLeak(e)) this.onCountry(f.properties.cc);
     });
     this.map.on('click', 'nodes', e => {
       const f = e.features && e.features[0];
-      if (f && this.onAsn) this.onAsn(f.properties.asn);
+      if (f && this.onAsn && !onLeak(e)) this.onAsn(f.properties.asn);
     });
-    for (const l of ['nodes', 'land']) {
+    for (const l of ['leaks', 'leakers']) {
+      this.map.on('click', l, e => {
+        const f = e.features && e.features[0];
+        if (f && this.onEvent) this.onEvent(f.properties.id);
+      });
+    }
+    for (const l of ['nodes', 'land', 'leaks', 'leakers']) {
       this.map.on('mouseenter', l, () => { this.map.getCanvas().style.cursor = 'pointer'; });
       this.map.on('mouseleave', l, () => { this.map.getCanvas().style.cursor = ''; });
     }
-    return new Promise(res => this.map.on('load', () => { this.ready = true; res(); }));
+    return new Promise(res => this.map.on('load', () => {
+      this.ready = true;
+      if (this.pendingOverview !== undefined) this.setOverview(this.pendingOverview);
+      if (this.pendingActivity !== undefined) this.setActivity(...this.pendingActivity);
+      res();
+    }));
   }
 
   onInput(fn) { this.inputHandlers.add(fn); return () => this.inputHandlers.delete(fn); }
@@ -95,6 +142,41 @@ export class View2D {
     this.route = route;
     this.routeGeom = route ? route.segs.map(s => (s.drawable && !s.coincident ? curve2D(s.a, s.b, 48, 0.2) : null)) : [];
     this.moved = true;
+  }
+
+  /** items: [{id, a:[lat,lon], b:[lat,lon], s:score}] or null to hide. Highest scores drawn on top. */
+  setOverview(items) {
+    if (!this.ready) { this.pendingOverview = items; return; }
+    const all = items || [];
+    this.leakGeom = all.map(it => curve2D(it.a, it.b, 24, 0.2));      // item order, for the pulses
+    const order = all.map((_, i) => i).sort((x, y) => all[x].s - all[y].s);
+    const lines = order.map(i => ({ type: 'Feature', properties: { id: all[i].id, s: all[i].s },
+      geometry: { type: 'LineString', coordinates: this.leakGeom[i] } }));
+    const pts = order.map(i => ({ type: 'Feature', properties: { id: all[i].id, s: all[i].s, fresh: all[i].fresh ? 1 : 0 },
+      geometry: { type: 'Point', coordinates: [all[i].a[1], all[i].a[0]] } }));
+    this.map.getSource('leaks').setData({ type: 'FeatureCollection', features: lines });
+    this.map.getSource('leakers').setData({ type: 'FeatureCollection', features: pts });
+    this.moved = true;
+  }
+
+  /** items: [{a:[lat,lon], b:[lat,lon], w:0..1}] or null; dim while a route is shown. */
+  setActivity(items, dim) {
+    if (!this.ready) { this.pendingActivity = [items, dim]; return; }
+    const k = dim ? 0.25 : 1;
+    const all = items || [];
+    this.actGeom = all.map(it => curve2D(it.a, it.b, 16, 0.14));       // item order, for the pulses
+    const order = all.map((_, i) => i).sort((x, y) => all[x].w - all[y].w);
+    const feats = order.map(i => ({ type: 'Feature', properties: { w: all[i].w, o: k * (0.04 + 0.42 * Math.pow(all[i].w, 1.6)) },
+      geometry: { type: 'LineString', coordinates: this.actGeom[i] } }));
+    this.map.getSource('activity').setData({ type: 'FeatureCollection', features: feats });
+    this.moved = true;
+  }
+
+  /** Screen points along item i of list 'a' (announcements) or 'l' (leaks) at params us. */
+  flowPts(list, i, us) {
+    const g = list === 'l' ? this.leakGeom : this.actGeom, c = g && g[i];
+    if (!c || !this.ready) return null;
+    return us.map(u => { const q = along(c, u); const p = this.map.project([q[0], q[1]]); return [p.x, p.y, true]; });
   }
 
   setImpact(values) {
@@ -125,6 +207,7 @@ export class View2D {
     const m = this.map;
     m.setLayoutProperty('links', 'visibility', p.links ? 'visible' : 'none');
     m.setLayoutProperty('borders', 'visibility', p.borders ? 'visible' : 'none');
+    m.setLayoutProperty('activity', 'visibility', p.announcements !== false ? 'visible' : 'none');
     m.setLayoutProperty('impact', 'visibility', p.impact ? 'visible' : 'none');
     m.setLayoutProperty('nodes', 'visibility', p.topology ? 'visible' : 'none');
     m.setLayoutProperty('clusters', 'visibility', p.topology ? 'visible' : 'none');

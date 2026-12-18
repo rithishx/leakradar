@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Collect real RIS Live data for as long as it runs (aim: 7+ days), one raw file per UTC day.
+# It also keeps data/live/snapshot.json current for the live map (bash scripts/live_map.sh).
 # Raw messages go to data/live/raw_YYYYMMDD.jsonl.gz (gzip, about 5 GB a day; appended, so restarting never loses data);
 # each run's events go to data/live/events_YYYYMMDD_HHMMSS.jsonl (+ .meta.json), so a restart never overwrites. The Mac is kept awake while it runs.
 #   bash scripts/collect_live.sh            # until you press Ctrl-C
@@ -22,6 +23,7 @@ while true; do
   $AWAKE "$PY" -m leakradar.cli live --rels "$RELS" --countries data/delegated-*-extended-latest \
       ${ORG:+--org "$ORG"} --collectors rrc00,rrc03,rrc12,rrc21 \
       --save "data/live/raw_$day.jsonl.gz" --out "data/live/events_${day}_$(date -u +%H%M%S).jsonl" --minutes "$mins" \
+      --snapshot data/live/snapshot.json \
       || { echo "live mode stopped (network?); retrying in 30 s"; sleep 30; }
   [[ -n "$TEST_MIN" ]] && break
 done
