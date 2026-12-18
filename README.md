@@ -5,101 +5,114 @@
   </picture>
 </p>
 
-# Leak severity prototype (CS 5, Hackathon 1)
+# LeakRadar
 
-Prototype for *Measuring the impact of BGP route leaks on European networks*.
-Version 0.2 covers objectives 1-5 of the proposal (6 has its harness): collect BGP messages that involve European
-networks, flag leaked routes, and group them into **events with a start, an end, a duration
-and the number of observation points** that saw them.
+*Measuring the impact of BGP route leaks on European networks*. CS 5 Action Learning project, EPITA
+(Alero Awani, Om Balu, Rithishkar Gopalakrishnan).
 
-The map and the comparison with public tools come in later phases.
+LeakRadar watches BGP announcements from RIPE RIS, flags routes that break the valley-free rule
+(suspected route leaks, RFC 7908 types 1-4), groups them into incidents with a start, an end and
+a duration, and scores each incident for every European country by **spread x duration x
+dependency**. A 2D map and a 3D globe show the suspected leaks live, over the normal routing activity.
 
-## Quick start (2 minutes, no internet needed)
+Everything LeakRadar reports is a **suspected** leak: a route that looks wrong given CAIDA's
+inferred business relationships. See [Known limits](#known-limits).
+
+## Status (18 Dec 2026)
+
+| Part | State |
+|---|---|
+| Live collection from RIS (rrc00, rrc03, rrc12, rrc21) | Built; collecting since 17 Dec with gaps (logged in `docs/decisions.md`). Target 7+ days |
+| Leak detection, incidents, ASPA second opinion | Built, running on live data |
+| Severity score per country (with 95% interval) | Built; live scores are provisional (cut-off from 10 min of data) |
+| Live map, 2D and 3D | Built (`scripts/live_map.sh`) |
+| Baseline filter (drop routes that always look leaked) | Not built yet |
+| Cut-off, scores and validation on the full week | After 7+ days of data |
+| Comparison with Cloudflare Radar | Phase 4 |
+
+Key dates: thesis and GenAI document 4 Jan; Action Learning week 18-22 Jan.
+
+## Quick start (demo data, no internet)
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python scripts/make_demo_data.py                         # synthetic demo data into samples/
-python -m pytest -q                                      # 44 tests should pass
+python -m pytest -q                                      # 79 tests should pass
+node --test tests/js/map.test.mjs tests/js/flow.test.mjs # 19 map tests (Node 18+)
 python -m leakradar.cli replay samples/demo_updates.jsonl \
     --rels samples/rels_demo.txt --countries samples/delegated_demo.txt
 ```
 
-The demo data is **synthetic** (invented ASNs and prefixes). It contains one 2-hour leak
-seen by two observation points and one 2-second artefact seen by one, which is exactly the
-distinction the project is about.
+The demo data is **synthetic** (invented ASNs and prefixes). It contains one 2-hour leak seen by
+two observation points and one 2-second artefact seen by one, which is exactly the distinction
+the project is about.
 
-## Real data
+## Live map on real data
+
+**1. Reference data (once, needs internet; all of it lands in `data/`, which git ignores):**
 
 ```bash
-bash scripts/fetch_reference.sh            # CAIDA relationships + RIR country files into data/
-python -m leakradar.cli live \
-    --rels data/*.as-rel2.txt.bz2 \
-    --countries "data/delegated-*-extended-latest" \
-    --collectors rrc00,rrc03,rrc12,rrc21 \
-    --save data/raw_$(date +%Y%m%d).jsonl --out data/events.jsonl --minutes 30
+bash scripts/fetch_reference.sh      # CAIDA AS relationships + RIR country files
+bash scripts/fetch_as2org.sh         # CAIDA AS-to-organisation (sibling networks)
+bash scripts/fetch_aspa.sh           # ASPA records (rpki-client, or its published JSON)
+python3 scripts/fetch_hegemony.py    # IHR AS hegemony per European country -> data/hegemony.csv
+bash scripts/fetch_peeringdb.sh      # PeeringDB, to draw networks at their home city
 ```
 
-- `--save` keeps every raw message so you can **replay the same session later** with the
-  `replay` command (do this before the hackathon so the demo does not depend on Wi-Fi).
-- `rrc21` is the RIS collector at France-IX Paris; `rrc00` is RIPE's multihop collector.
-- Press Ctrl-C to stop early; the summary prints either way.
-
-Past incidents (needs `pybgpstream`, which needs CAIDA's libBGPStream library; follow
-CAIDA's install guide or use their Docker image):
+**2. Collect** (Terminal tab 1, leave it running):
 
 ```bash
-bash scripts/fetch_reference.sh 201906     # relationships from the month of the incident
-python -m leakradar.cli archive --start "2019-06-06 08:00:00" --end "2019-06-06 14:00:00" \
-    --collectors rrc00,rrc03,rrc12,rrc21 --rels data/20190601.as-rel2.txt.bz2 \
-    --countries "data/delegated-*-extended-latest"
+scripts/collect_live.sh              # until Ctrl-C; `scripts/collect_live.sh 10` = 10-minute test
 ```
 
-For 6 June 2019 the leaker should be AS21217 (Safe Host), with China Telecom (AS4134)
-propagating. Treat the result as a check of the pipeline, not as ground truth yet.
+It writes `data/live/raw_YYYYMMDD.jsonl.gz` (all messages, about 5 GB a day), one
+`events_*.jsonl` per run, and `data/live/snapshot.json` every 5 s. It keeps the Mac awake, but
+**closing the lid or the Terminal tab stops it**: keep the Mac plugged in with the lid open.
 
-## What the code does
-
-| File | Role |
-|---|---|
-| `leakradar/model.py` | `RouteObs` record, prepend compression, reserved-ASN filter |
-| `leakradar/sources.py` | RIS Live client, archive reader (pybgpstream), JSON-lines replay |
-| `leakradar/reference.py` | CAIDA relationships, RIR country files, the European country list |
-| `leakradar/detect.py` | Valley-free check: finds the leaker and the RFC 7908 type (1-4) |
-| `leakradar/events.py` | Event builder: start, end, duration, observation points, spread |
-| `leakradar/cli.py` | `replay`, `live`, `archive`, plus the summary and duration histogram |
-
-## Definitions used (copy into docs/decisions.md)
-
-- **Observation point:** one (collector, peer) BGP session.
-- **Leaked route:** one observation point's current path for a prefix, flagged by the
-  valley-free check.
-- **Route ends:** that point announces a clean path for the prefix, or withdraws it.
-- **Event:** all leaked routes of one leaker AS; a new leaked route joins the leaker's open
-  event if it arrives within `--join-window` seconds (default 900) of the last activity.
-- **Event closes:** when all its leaked routes have ended. Duration = close - start.
-- **Spread (first version):** observation points that saw the event / all points seen.
-- **Europe:** an AS path containing at least one AS registered in a country listed in
-  `reference.EUROPE` (registration country, not where the network operates).
-
-## Known limits (say these out loud at the hackathon)
-
-1. Relationships are CAIDA *inferences*. A CoNEXT 2025 poster (Farina, Trevisan, Bartoli)
-   found CAIDA matched networks' own ASPA records for only 22 of 124 ASes, so some flagged
-   leaks will be inference errors. Measuring that is part of the project.
-2. Sibling ASes (same organisation) are not loaded yet, so they can look like leaks.
-   Next step: CAIDA AS-to-organisation dataset.
-3. A route whose session drops without a withdrawal stays "open"; open events show a running
-   duration.
-4. Live mode was written against the RIS Live message format but tested here only on saved
-   and synthetic messages. Run it once before the hackathon.
-
-## Phase 2 (13 Nov - 4 Dec): severity score, cut-off, ASPA
-
-### The full pipeline
+**3. Map** (Terminal tab 2):
 
 ```bash
-python scripts/make_demo_data.py
+scripts/live_map.sh                  # opens http://localhost:8765
+```
+
+The map opens on an overview: suspected leaks in rose (thicker = higher score), the busiest
+announcement links touching Europe in blue, and moving pulses in the direction announcements travel.
+Click a leak, or pick one from Incidents, for its full route and evidence. Details in
+[`map/LIVE.md`](map/LIVE.md).
+
+**Other ways to run it:**
+
+- Replay a recording for a demo, without internet (not while collecting):
+  `scripts/replay_live.sh data/live/raw_20261217.jsonl.gz 10` (10x speed), then `scripts/live_map.sh`.
+- The archived map of a fixed run: `python3 -m http.server 8000 --directory map/app`, then open
+  http://localhost:8000 (add `?mode=3d` for the globe). See [`map/app/README.md`](map/app/README.md).
+
+## How a leak is flagged and scored
+
+1. **Flag.** Each AS path is checked against CAIDA relationships (customer-provider or peer). A
+   route may go up, across one peer link, then down. A network that passes a route learned from
+   a provider or peer on to another provider or peer is the **leaker** (RFC 7908 types 1-4).
+   Links with an unknown relationship are skipped; sibling networks (CAIDA AS2Org) count as one;
+   paths with private or reserved ASNs are ignored; only paths with a European network are checked.
+2. **Group.** Leaked routes of one leaker form an **incident** (joined if within 15 minutes). It
+   ends when every observation point has a clean route or a withdrawal.
+3. **Sustained or brief.** Incidents shorter than the cut-off are *brief*. The cut-off is fitted
+   from the data (Gaussian mixture on log duration, Otsu as a check); the live map uses a
+   provisional 120 s until a week of data is available.
+4. **Score** (0-100, per European country) = weighted geometric mean of:
+   - *spread*: observation points that saw it / all observation points;
+   - *duration*: log scale from the cut-off (0) to 24 hours (1);
+   - *dependency*: 1 - prod(1 - H) over the affected origin networks, H = IIJ IHR AS hegemony
+     for that country.
+
+   One weak part keeps the score low. The full run adds a 95% bootstrap interval.
+5. **Second opinion.** Where networks publish ASPA records, the path is also checked with ASPA
+   (confirmed / contradicted / cannot tell).
+
+## The analysis pipeline (offline)
+
+```bash
 python -m leakradar.cli replay samples/demo_updates.jsonl --rels samples/rels_demo.txt \
     --countries samples/delegated_demo.txt --out out/events.jsonl          # 1-2: events
 python -m leakradar.cli cutoff samples/many_events.jsonl --out out/cutoff.json   # 3: cut-off
@@ -110,43 +123,102 @@ python -m leakradar.cli aspa out/events.jsonl --aspa samples/aspa_demo.json \
 python -m leakradar.cli validate out/scored.jsonl --incidents eval/incidents.json  # 6: incidents
 ```
 
-On the synthetic demo the same leak scores about 63 for France and 20 for Germany, and the
-2-second artefact scores 0 and is flagged brief. (Its confidence interval is wide because the
-demo has only 3 observation points; real RIS data has hundreds.) All demo data is synthetic.
+Swap the `samples/` files for the real ones in `data/` (and `data/live/events_*.jsonl`) to run
+it on collected data. On the synthetic demo the same leak scores about 63 for France and 20 for
+Germany, and the 2-second artefact scores 0 and is flagged brief.
 
-### Who owns what (from the proposal's roles)
+**Past incidents** need `pybgpstream` (CAIDA's libBGPStream; follow CAIDA's install guide or use
+their Docker image):
 
-| Role | Modules | Tests | Next real-data task |
-|---|---|---|---|
-| Persistence | `events.py`, `cutoff.py` | `test_events.py`, cut-off tests | Collect 7+ days of real events; run `cutoff`; compare GMM vs Otsu; tune `--join-window` |
-| Spread and regional dependency | `events.py` (spread, accepting ASes), `hegemony.py`, `severity.py` | dependency and score tests | Produce the real `region,asn,hege` table from IHR AS Hegemony for every European country; document how |
-| ASPA and validation | `aspa.py`, `validate.py`, `eval/incidents.json` | `test_aspa.py` (IETF examples), validation tests | Run `rpki-client -j` for live ASPA; replay the three incidents with `archive`; extend the incident list to 10+ |
+```bash
+bash scripts/fetch_reference.sh 201906     # relationships from the month of the incident
+python -m leakradar.cli archive --start "2019-06-06 08:00:00" --end "2019-06-06 14:00:00" \
+    --collectors rrc00,rrc03,rrc12,rrc21 --rels data/20190601.as-rel2.txt.bz2 \
+    --countries "data/delegated-*-extended-latest"
+```
+
+For 6 June 2019 the leaker should be AS21217 (Safe Host), with China Telecom (AS4134)
+propagating. Treat the result as a check of the pipeline, not as ground truth.
+
+## Repository layout
+
+| Path | Role |
+|---|---|
+| `leakradar/model.py` | `RouteObs` record, prepend compression, reserved-ASN filter |
+| `leakradar/sources.py` | RIS Live client, archive reader (pybgpstream), JSON-lines replay (also `.gz`) |
+| `leakradar/reference.py` | CAIDA relationships and AS2Org, RIR country files, the European country list |
+| `leakradar/detect.py` | Valley-free check: finds the leaker and the RFC 7908 type (1-4) |
+| `leakradar/events.py` | Incident builder: start, end, duration, observation points, spread |
+| `leakradar/cutoff.py` | Brief-vs-sustained cut-off (Gaussian mixture, Otsu, bootstrap) |
+| `leakradar/hegemony.py`, `severity.py` | Dependency per country and the 0-100 score with its interval |
+| `leakradar/aspa.py`, `validate.py` | ASPA verification; validation against `eval/incidents.json` |
+| `leakradar/activity.py` | Live announcement counts per AS link, for the map's background layer |
+| `leakradar/cli.py` | `replay`, `live`, `archive`, `cutoff`, `score`, `aspa`, `validate`; live snapshots |
+| `map/live_server.py` | Scores the newest snapshot and serves it to the map app |
+| `map/place.py` | PeeringDB home city per network (display only) |
+| `map/app/` | The 2D map (MapLibre) and 3D globe (Three.js) app; `build_data.py` makes an archive bundle |
+| `map/*.py` | Earlier single-file map builds, see [`map/README.md`](map/README.md) |
+| `scripts/` | Data fetchers, `collect_live.sh`, `live_map.sh`, `replay_live.sh`, demo data |
+| `docs/decisions.md` | Every method choice, with the reason and the alternatives |
+| `tests/` | Python tests (pytest) and map tests (`tests/js`, Node) |
+
+## Definitions
+
+- **Observation point:** one (collector, peer) BGP session.
+- **Leaked route:** one observation point's current path for a prefix, flagged by the
+  valley-free check.
+- **Route ends:** that point announces a clean path for the prefix, or withdraws it.
+- **Incident (event):** all leaked routes of one leaker AS; a new leaked route joins the leaker's
+  open incident if it arrives within `--join-window` seconds (default 900) of the last activity.
+- **Incident closes:** when all its leaked routes have ended. Duration = close - start.
+- **Spread:** observation points that saw the incident / all observation points.
+- **Europe:** an AS path containing at least one AS registered in a country listed in
+  `reference.EUROPE` (registration country, not where the network operates).
+
+## Known limits
+
+1. **Relationships are CAIDA inferences.** A CoNEXT 2025 poster (Farina, Trevisan, Bartoli)
+   found CAIDA matched networks' own ASPA records for only 22 of 124 ASes, so some suspected
+   leaks are inference errors.
+2. **No baseline filter yet.** Routes that look leaked all the time (for example AS6939,
+   Hurricane Electric, flagged for whole sessions) are scored like new leaks and rise to the top.
+3. **IPv6.** Both IPv4 and IPv6 are collected, but CAIDA infers relationships mostly from IPv4,
+   and IPv6 relationships can differ, which adds false alarms.
+4. **ASPA coverage is small** (4,671 records on 17 Dec), so most incidents get "cannot tell".
+5. **A session that drops without a withdrawal** leaves its route "open"; open incidents show a
+   running duration.
+6. **Map positions are approximate:** PeeringDB home city in the registration country, else the
+   country. They are for display only and do not affect scores.
+7. **Collection gaps** (Mac asleep, Terminal closed) are logged in `docs/decisions.md` and must be
+   treated as missing time, not quiet time.
+
+## Data sources
+
+RIPE RIS Live and RIS archives; CAIDA AS Relationships (serial-2), AS-to-Organisation and
+PeeringDB snapshots; PeeringDB API; IIJ Internet Health Report AS hegemony (ihr.live); ASPA
+records via rpki-client; RIR delegated-extended files; Natural Earth. Map libraries: MapLibre GL
+JS and Three.js (licences in `map/app/vendor/`).
+
+| Reference file in use | Date |
+|---|---|
+| CAIDA relationships and AS2Org | 1 Dec 2026 |
+| IHR hegemony (49 countries, 2,232 rows) | 15 Dec 2026 |
+| ASPA records (4,671) | 17 Dec 2026 |
+| PeeringDB | 17 Dec 2026 |
+
+## Who owns what (from the proposal's roles)
+
+| Role | Modules | Next task |
+|---|---|---|
+| Persistence | `events.py`, `cutoff.py` | Fit the cut-off on 7+ days (GMM vs Otsu); tune `--join-window` |
+| Spread and regional dependency | `events.py`, `hegemony.py`, `severity.py` | Refresh the IHR table near the end of the collection; score the week |
+| ASPA and validation | `aspa.py`, `validate.py`, `eval/incidents.json` | Replay the documented incidents with `archive`; extend the list to 10+ |
 
 Everyone reviews `detect.py` and `aspa.py`: they decide what counts as a leak.
 
-### Real data each owner must fetch
+## Next steps
 
-- **CAIDA AS-to-organisation** (siblings): pass with `--org` to `replay/live/archive`. Check the
-  first lines of the file you download match what `load_as2org` expects.
-- **AS Hegemony per country** (IHR, Internet Initiative Japan): turn it into
-  `region,asn,hege` rows (0..1, "how much this region's networks depend on this AS") for the
-  analysis date. Write the method in `docs/decisions.md`.
-- **ASPA records**: `rpki-client -j` writes a file named `json` including `aspas`. For past
-  incidents use the RIPE NCC RPKI archive (expect almost no ASPA before 2023).
-
-### Design choices to defend in the thesis (all in `docs/decisions.md`)
-
-- Cut-off from data: Gaussian mixture on log10(duration), with Otsu's method as a cross-check
-  and a bootstrap 95% interval. If the two disagree a lot, report that.
-- Fixed transforms to 0..1 (not ranks), so scores compare across weeks.
-- Weighted **geometric** mean: an event needs all three measures to score high.
-- Dependency D_r = 1 - prod(1 - H_r(origin)) over affected origins: bounded, per region.
-- Confidence interval: binomial resample for spread, span resample for duration.
-- ASPA verdict at collectors: downstream when the relationship is unknown (never invents
-  an Invalid); both verdicts stored.
-
-### Still to build (Phase 3, 5-17 Dec)
-
-- PostgreSQL storage, FastAPI, and the MapLibre map shading each region by score.
-- Replays of the documented incidents and the first ranking results.
-- Comparison against Cloudflare Radar leak events (Phase 4).
+1. Baseline filter: learn which suspected routes are always present (first 24 h) and stop scoring them.
+2. Collect 7+ days without gaps, or take the analysis week from RIS archives.
+3. Run cut-off, scoring and validation on the week; report the ranking with intervals.
+4. Compare with Cloudflare Radar's route-leak events (Phase 4).
