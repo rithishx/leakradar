@@ -11,10 +11,11 @@ from leakradar.sources import from_ris_message
 
 # 10 and 20 are providers of 1 (the leaker); 5 is 1's customer; 30 is a customer of 20
 REL = {}
-for prov, cust in ((10, 1), (20, 1), (1, 5), (10, 6), (10, 7), (20, 30), (40, 1)):
+for prov, cust in ((10, 1), (20, 1), (1, 5), (10, 6), (10, 7), (20, 30), (40, 1), (50, 1), (50, 8)):
     REL[(prov, cust)], REL[(cust, prov)] = "p2c", "c2p"
 LEAK = [20, 1, 10, 6]          # peer first: 6 -> 10 -> 1 -> 20: up, down, up again
-LEAK2 = [40, 1, 10, 6]         # same leaker, other next AS: a new hop
+LEAK2 = [40, 1, 10, 6]         # same leaker, other next AS: a new hop over the known link 10 -> 1
+LEAK3 = [40, 1, 50, 8]         # same leaker, both links new
 CLEAN = [20, 1, 5]
 H = 3600
 
@@ -77,16 +78,26 @@ def _build(tmp_path, msgs, start, end, variants=("main",)):
     return meta, week.read_incidents(tmp_path / "run" / "incidents_main.jsonl")
 
 
-def test_always_present_hop_is_dropped_and_a_new_one_kept(tmp_path):
+def _two_leaks(second):
     p2 = ["198.51.100.0/24"]
-    msgs = [msg(100, LEAK), msg(26 * H, LEAK2, p2, peer="198.51.100.2"),
-            msg(26 * H + 600, withdraw=p2, peer="198.51.100.2", path=None) | {"peer_asn": "40"},
-            msg(30 * H, CLEAN)]
-    meta, inc = _build(tmp_path, msgs, 25 * H, 40 * H)
-    assert meta["baselines"]["main"]["regular"] == 1
-    assert [(e["hops"], e["duration_s"]) for e in inc] == [(["10 1 40 1"], 600.0)]
+    return [msg(100, LEAK), msg(26 * H, second, p2, peer="198.51.100.2"),
+            msg(26 * H + 600, withdraw=p2, peer="198.51.100.2") | {"peer_asn": "40"}, msg(30 * H, CLEAN)]
+
+
+def test_known_leak_is_dropped_and_one_over_new_links_kept(tmp_path):
+    meta, inc = _build(tmp_path, _two_leaks(LEAK3), 25 * H, 40 * H)
+    assert meta["baselines"]["main"]["regular"] == 2       # the two links of the old hop
+    assert [(e["hops"], e["duration_s"]) for e in inc] == [(["50 1 40 1"], 600.0)]
     assert meta["incidents"]["unfiltered"] == 2            # without the filter the old hop is an incident too
-    assert "10\t1\t20\t1\t24\t24\t1\tregular" in open(tmp_path / "run" / "baseline.tsv").read()
+    table = open(tmp_path / "run" / "baseline.tsv").read()
+    assert "10 > [1]\t24\t24\t1\tregular" in table and "[1] > 20\t24\t24\t1\tregular" in table
+
+
+def test_new_pair_over_a_known_link_is_dropped_unless_hops_are_exact(tmp_path):
+    meta, inc = _build(tmp_path, _two_leaks(LEAK2), 25 * H, 40 * H, ("main", "exact_hop"))
+    assert inc == []
+    exact = week.read_incidents(tmp_path / "run" / "incidents_exact_hop.jsonl")
+    assert [e["hops"] for e in exact] == [["10 1 40 1"]]
 
 
 def test_regular_but_not_active_at_the_start_is_still_baseline(tmp_path):
@@ -95,20 +106,20 @@ def test_regular_but_not_active_at_the_start_is_still_baseline(tmp_path):
         msgs += [msg(h * H + 100, LEAK), msg(h * H + 200, CLEAN)]
     msgs += [msg(27 * H, LEAK), msg(27 * H + 50, CLEAN)]
     meta, inc = _build(tmp_path, msgs, 25 * H, 40 * H)
-    assert meta["baselines"]["main"] | {"regular": 1, "ongoing_only": 0} == meta["baselines"]["main"]
+    assert meta["baselines"]["main"] | {"regular": 2, "ongoing_only": 0} == meta["baselines"]["main"]
     assert inc == []
 
 
 def test_rare_hop_before_the_period_is_not_baseline(tmp_path):
     msgs = [msg(5 * H, LEAK), msg(5 * H + 60, CLEAN), msg(30 * H, LEAK), msg(31 * H, CLEAN)]
     meta, inc = _build(tmp_path, msgs, 25 * H, 40 * H)
-    assert meta["baselines"]["main"]["baseline_hops"] == 0
+    assert meta["baselines"]["main"]["baseline_keys"] == 0
     assert [e["duration_s"] for e in inc] == [3600.0]
 
 
-def test_loose_baseline_ignores_the_previous_as():
-    hop, other = "10 1 20 1", "11 1 20 1"
-    assert other not in week.Baseline([hop]) and other in week.Baseline([hop], loose=True)
+def test_link_keys_keep_the_leakers_role():
+    base = week.Baseline(["10 > [1]"], week.link_keys)
+    assert "10 1 99 1" in base and "99 1 10 1" not in base   # passing on to 10 is another matter
 
 
 def test_period_must_be_covered_by_the_recordings(tmp_path):
@@ -135,3 +146,14 @@ def test_fast_scores_equal_the_official_score():
     assert set(fast) == {"FR", "DE"} and full["ES"]["score"] == 0
     for cc in fast:
         assert abs(fast[cc] - full[cc]["score"]) < 0.01
+
+
+def test_ipv6_withdrawal_in_ris_lives_long_form_ends_the_route():
+    """Announced as 2a0b:4e07:63ff::/48, withdrawn as 2a0b:4e07:63ff:0:0:0:0:0/48 (real RIS Live output)."""
+    msgs = [msg(0, LEAK, ["2a0b:4e07:63ff::/48"]), msg(60, withdraw=["2a0b:4e07:63ff:0:0:0:0:0/48"])]
+    assert [r[0] for r in changes(msgs)] == ["P", "F", "C"]
+    b = EventBuilder(REL)                                       # the live map's code path
+    for m in msgs:
+        for o in from_ris_message(m):
+            b.feed(o)
+    assert b.events[0].end == 60

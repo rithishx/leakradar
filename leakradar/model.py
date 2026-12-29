@@ -1,5 +1,7 @@
 """One record type for every source (live, archive, file replay)."""
+import ipaddress
 from dataclasses import dataclass
+from functools import lru_cache
 
 
 @dataclass(frozen=True)
@@ -41,3 +43,15 @@ def is_reserved(asn: int) -> bool:
         or 4200000000 <= asn <= 4294967294    # private use
         or asn == 4294967295
     )
+
+
+@lru_cache(maxsize=200000)
+def canonical_prefix(prefix):
+    """RIS Live writes an announced IPv6 prefix as 2a0b:4e07:63ff::/48 but its withdrawal as
+    2a0b:4e07:63ff:0:0:0:0:0/48. Both must become the same text, or the withdrawal is never matched."""
+    if ":" not in prefix:
+        return prefix
+    try:
+        return str(ipaddress.ip_network(prefix, strict=False))
+    except ValueError:
+        return prefix

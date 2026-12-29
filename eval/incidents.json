@@ -1,14 +1,22 @@
 [
   {"id": "safehost-2019", "window": ["2019-06-06 08:00:00", "2019-06-06 14:00:00"],
+   "leak": ["2019-06-06 09:43:00", "2019-06-06 12:00:00"],
    "expected_leaker": 21217, "region": "FR",
-   "note": "Safe Host (CH) leaked over 70,000 routes to China Telecom (AS4134); Bouygues Telecom and SFR traffic crossed China Telecom for about two hours.",
+   "note": "Safe Host (CH) leaked over 70,000 routes to China Telecom (AS4134); French, Dutch and Swiss traffic crossed China Telecom, for some routes for over two hours (the end time here is approximate).",
    "source": "https://blog.apnic.net/2019/06/07/large-european-routing-leak-sends-traffic-through-china-telecom/"},
   {"id": "verizon-dqe-2019", "window": ["2019-06-24 10:00:00", "2019-06-24 14:00:00"],
+   "leak": ["2019-06-24 10:34:21", "2019-06-24 12:39:00"],
    "expected_leaker": 396531, "region": null,
-   "note": "Allegheny Technologies leaked routes from a BGP optimizer via Verizon (AS701); started about 10:30 UTC.",
+   "note": "Allegheny Technologies passed routes from its provider DQE (AS33154, a BGP optimizer) to its other provider Verizon (AS701).",
    "source": "https://blog.cloudflare.com/how-verizon-and-a-bgp-optimizer-knocked-large-parts-of-the-internet-offline-today/"},
-  {"id": "cloudflare-2026-01", "window": ["2026-01-22 20:15:00", "2026-01-22 21:05:00"],
+  {"id": "cloudflare-2026-01", "window": ["2026-01-22 20:15:00", "2026-01-22 22:00:00"],
+   "leak": ["2026-01-22 20:25:00", "2026-01-22 20:50:00"],
    "expected_leaker": 13335, "region": null,
-   "note": "Cloudflare leaked IPv6 routes from Miami for about 25 minutes (20:25-20:50 UTC).",
-   "source": "https://blog.cloudflare.com/route-leak-incident-january-22-2026/"}
+   "note": "Cloudflare leaked IPv6 routes from Miami for about 25 minutes.",
+   "source": "https://blog.cloudflare.com/route-leak-incident-january-22-2026/"},
+  {"id": "venezuela-2026-01", "optional": true, "window": ["2026-01-02 15:00:00", "2026-01-02 19:00:00"],
+   "leak": ["2026-01-02 15:30:00", "2026-01-02 17:45:00"],
+   "expected_leaker": 8048, "region": null,
+   "note": "CANTV (VE) passed routes from one provider to another, in several waves about an hour apart.",
+   "source": "https://blog.cloudflare.com/bgp-route-leak-venezuela/"}
 ]

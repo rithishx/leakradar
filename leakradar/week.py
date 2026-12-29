@@ -13,14 +13,17 @@ A *suspect hop* is (previous AS, leaker, next AS, RFC 7908 type): the leaker lea
 `previous` and passed it to `next`. If the relationship data is wrong about one of these links,
 the same hop is flagged all the time; a real leak appears as a new hop.
 
-Baseline (display and scoring leave these hops out; they are listed in baseline.tsv):
-  - "regular": flagged in at least `--min-share` of the `--learn-hours` before the period starts;
+Baseline: a hop is left out when one of its two links (previous -> leaker, or leaker -> next) was
+already being flagged before the period (listed in baseline.tsv):
+  - "regular": flagged in at least 80 % of the 24 hours before the period starts;
   - "ongoing": flagged at the moment the period starts (its true start is unknown).
-Known cost: a real leak already running at that moment is hidden.
+Links, not exact hops: one wrong relationship meets many neighbours, and each pair looks like a new
+hop. Known cost: a real leak over an already flagged link, or already running at the start, is hidden.
 
 Normally run through scripts/analyse_week.sh.
 """
 import argparse
+import gc
 import glob
 import gzip
 import heapq
@@ -36,7 +39,7 @@ from datetime import datetime, timezone
 
 from .detect import valley_free
 from .events import Event
-from .model import compress, is_reserved
+from .model import canonical_prefix, compress, is_reserved
 
 try:                                   # optional, about 3x faster parsing
     from orjson import loads
@@ -105,19 +108,31 @@ def extract_changes(lines, rel, region, org, host=None, heartbeat=HEARTBEAT_S, m
     H ts hop                     hop still being announced (at most one per `heartbeat` seconds)
     P ts point                   first message from an observation point
     """
+    return track_changes(_decoded(lines, host), rel, region, org, heartbeat, memory)
+
+
+def _decoded(lines, host=None):
     marker = f'"host": "{host}'.encode() if host else None
     marker2 = f'"host":"{host}'.encode() if host else None
-    cache = {}
-    memory = memory if memory is not None else {}      # survives from one day's file to the next
-    state, beats = memory.setdefault("state", {}), memory.setdefault("beats", {})
     for line in lines:
         if marker and marker not in line and marker2 not in line:
             continue
         try:
             d = loads(line)
-            ts = float(d["timestamp"])
+            float(d["timestamp"])
         except (ValueError, KeyError, TypeError):
             continue
+        yield d
+
+
+def track_changes(messages, rel, region, org, heartbeat=HEARTBEAT_S, memory=None):
+    """extract_changes for messages that are already decoded (RIS Live `data` dicts); the archive
+    reader (mrt.messages) gives the same dicts."""
+    cache = {}
+    memory = memory if memory is not None else {}      # survives from one day's file to the next
+    state, beats = memory.setdefault("state", {}), memory.setdefault("beats", {})
+    for d in messages:
+        ts = float(d["timestamp"])
         pkey = (d["host"], d["peer_asn"], d["peer"])
         got = state.get(pkey)
         if got is None:
@@ -155,6 +170,7 @@ def extract_changes(lines, rel, region, org, host=None, heartbeat=HEARTBEAT_S, m
                         yield f"H\t{ts:.2f}\t{v[1]}\n"
         if active:
             for p in d.get("withdrawals") or ():
+                p = canonical_prefix(p)
                 if active.pop(p, None) is not None:
                     yield f"C\t{ts:.2f}\t{point}\t{p}\n"
 
@@ -164,6 +180,7 @@ _REFS = None                           # loaded once in the parent, shared with 
 
 def _extract_worker(host, files, out):
     rel, region, org = _REFS
+    gc.disable()
     mem_path = os.path.join(out, f"{host}.memory.pkl")
     memory = {}
     if os.path.exists(mem_path):
@@ -358,44 +375,57 @@ class Incidents:
             self.sink(self._record(ev))
 
 
+def exact_keys(hop):
+    return (hop,)
+
+
+def link_keys(hop):
+    """The two links of a hop, each with the leaker's role: learned over it, or passed on over it."""
+    p, leaker, n, _ = hop.split()
+    return (f"{p} > [{leaker}]", f"[{leaker}] > {n}")
+
+
 class Baseline:
-    """Set of hops to leave out. `loose` ignores the previous AS (a wider baseline, for the
-    sensitivity check)."""
+    """Left-out suspects: a hop is in the baseline when any of its keys is."""
 
-    def __init__(self, hops=(), loose=False):
-        self.loose = loose
-        self.hops = set(map(self._key, hops))
-        self.memo = {}
-
-    def _key(self, hop):
-        return hop.split(" ", 1)[1] if self.loose else hop
+    def __init__(self, keys=(), rule=exact_keys):
+        self.keys, self.rule, self.memo = set(keys), rule, {}
 
     def __contains__(self, hop):
         got = self.memo.get(hop)
         if got is None:
-            got = self.memo[hop] = self._key(hop) in self.hops
+            got = self.memo[hop] = any(k in self.keys for k in self.rule(hop))
         return got
 
 
-def learn(hops, learn_hours, min_share):
-    """(regular, ongoing) hops at the moment `hops` has reached. Hours counted: the last
-    `learn_hours` complete hours."""
-    first = hops.hour - learn_hours
-    regular = {h for h, hs in hops.hours.items()
-               if sum(1 for x in hs if x >= first) >= min_share * learn_hours}
-    ongoing = {h for h, n in hops.active.items() if n > 0}
+def learn(hops, learn_hours, min_share, rule=exact_keys):
+    """{key: (hours active, routes now)} for the regular and for the ongoing keys, at the moment `hops`
+    has reached. Hours counted: the last `learn_hours` complete hours."""
+    first, hours, now = hops.hour - learn_hours, defaultdict(set), defaultdict(int)
+    for h, hs in hops.hours.items():
+        recent = [x for x in hs if x >= first]
+        if recent:
+            for k in rule(h):
+                hours[k].update(recent)
+    for h, n in hops.active.items():
+        if n > 0:
+            for k in rule(h):
+                now[k] += n
+    regular = {k: (len(x), now.get(k, 0)) for k, x in hours.items() if len(x) >= min_share * learn_hours}
+    ongoing = {k: (len(hours.get(k, ())), n) for k, n in now.items() if k not in regular}
     return regular, ongoing
 
 
-VARIANTS = {   # name: (learning hours, minimum share of hours, ignore previous AS)
-    "main": (24, 0.8, False), "share50": (24, 0.5, False), "share95": (24, 0.95, False),
-    "learn12h": (12, 0.8, False), "leaker_next": (24, 0.8, True),
+VARIANTS = {   # name: (learning hours, minimum share of hours, rule)
+    "main": (24, 0.8, link_keys), "share50": (24, 0.5, link_keys), "share95": (24, 0.95, link_keys),
+    "learn12h": (12, 0.8, link_keys), "exact_hop": (24, 0.8, exact_keys),
 }
 
 
 def build(changes, start, end, out, variants=("main",), join_window=900):
     """One pass over the changes: learn until `start`, then build incidents until `end`."""
     os.makedirs(out, exist_ok=True)
+    gc.disable()          # millions of small live objects and no reference cycles: collecting only costs time
     hops, files, builders = None, [], {}
     points, feeds, t0, next_note = set(), [], time.time(), 0
     counts = defaultdict(int)
@@ -422,15 +452,14 @@ def build(changes, start, end, out, variants=("main",), join_window=900):
         if ts >= start and "main" not in builders:
             hops.advance(start)
             for name in variants:
-                lh, share, loose = VARIANTS[name]
-                regular, ongoing = learn(hops, lh, share)
-                builders[name] = Incidents(sink_to(name), Baseline(regular | ongoing, loose), join_window)
+                lh, share, rule = VARIANTS[name]
+                regular, ongoing = learn(hops, lh, share, rule)
+                builders[name] = Incidents(sink_to(name), Baseline({**regular, **ongoing}, rule), join_window)
                 feeds.append(builders[name].feed)
-                info[name] = dict(learn_hours=lh, min_share=share, ignore_previous_as=loose,
-                                  regular=len(regular), ongoing_only=len(ongoing - regular),
-                                  baseline_hops=len(regular | ongoing))
+                info[name] = dict(learn_hours=lh, min_share=share, rule=rule.__name__, regular=len(regular),
+                                  ongoing_only=len(ongoing), baseline_keys=len(regular) + len(ongoing))
                 if name == "main":
-                    write_baseline(os.path.join(out, "baseline.tsv"), hops, regular, ongoing, lh)
+                    write_baseline(os.path.join(out, "baseline.tsv"), regular, ongoing, lh)
         if kind == "P":
             points.add(x[0])
         hops.feed(ts, kind, x)
@@ -456,14 +485,13 @@ def build(changes, start, end, out, variants=("main",), join_window=900):
     return meta
 
 
-def write_baseline(path, hops, regular, ongoing, learn_hours):
-    first = hops.hour - learn_hours
+def write_baseline(path, regular, ongoing, learn_hours):
+    """`[AS]` is the suspected leaker: `1 > [2]` = 2 learned it from 1, `[2] > 3` = 2 passed it to 3."""
     with open(path, "w") as f:
-        f.write("previous\tleaker\tnext\ttype\thours_active\tof_hours\troutes_at_start\treason\n")
-        for h in sorted(regular | ongoing, key=lambda h: -hops.active.get(h, 0)):
-            n = sum(1 for x in hops.hours.get(h, ()) if x >= first)
-            f.write("\t".join(h.split()) + f"\t{n}\t{learn_hours}\t{hops.active.get(h, 0)}\t"
-                    f"{'regular' if h in regular else 'ongoing'}\n")
+        f.write("link\thours_active\tof_hours\troutes_at_start\treason\n")
+        for why, d in (("regular", regular), ("ongoing", ongoing)):
+            for k, (h, n) in sorted(d.items(), key=lambda kv: -kv[1][1]):
+                f.write(f"{k}\t{h}\t{learn_hours}\t{n}\t{why}\n")
 
 
 def write_hops(path, hops):
@@ -581,19 +609,37 @@ def analyse(run, rels, hegemony, org=None, aspa=None, top=20, n_boot=200):
                 ranked.append(row)
             f.write(json.dumps(row) + "\n")
 
+    def aspa_counts(events):
+        """Verdicts for the scored incidents. ASPA records come from the networks themselves, so this is
+        a check that does not depend on CAIDA being right about the leaker's links."""
+        if aspa_table is None:
+            return None
+        c = defaultdict(int)
+        for e in events:
+            c[check_event(aspa_table, rel, e)["aspa"]] += 1
+        return dict(c)
+
+    other_cut = cut["otsu_cutoff_s"]
+    alt = [best_of(x)[1] for x in fast_scores(inc, table, other_cut, total)]
+    alt_top = set(sorted(range(len(inc)), key=lambda i: -alt[i])[:top])
+    otsu_overlap = len(alt_top & set(order[:top]))
+
     stability = {}
     for name in meta["incidents"]:
         if name in ("main", "unfiltered"):
             continue
         other = read_incidents(os.path.join(run, f"incidents_{name}.jsonl"))
         sc = [best_of(x)[1] for x in fast_scores(other, table, cutoff, total)]
-        best = sorted(range(len(other)), key=lambda i: -sc[i])[:top]
+        ranks = sorted(range(len(other)), key=lambda i: -sc[i])
+        best = ranks[:top]
         hit = sum(1 for r in ranked[:top] if any(
             other[i]["leaker"] == r["leaker"] and other[i]["start"] <= (r["end"] or now)
             and (other[i]["end"] or now) >= r["start"] for i in best))
-        stability[name] = dict(incidents=len(other), top_overlap=hit, of=min(top, len(ranked)))
+        stability[name] = dict(incidents=len(other), top_overlap=hit, of=min(top, len(ranked)),
+                               aspa=aspa_counts([other[i] for i in ranks if sc[i] > 0]))
     res = dict(meta=meta, cutoff=cut, sustained=sum(1 for e in inc if e["duration_s"] > cutoff),
-               scored=sum(1 for x in scores if best_of(x)[1] > 0), stability=stability)
+               scored=sum(1 for x in scores if best_of(x)[1] > 0), stability=stability,
+               otsu_top_overlap=otsu_overlap, aspa_main=aspa_counts([inc[i] for i in order if best_of(scores[i])[1] > 0]))
     with open(os.path.join(run, "summary.json"), "w") as f:
         json.dump(res, f, indent=2)
     with open(os.path.join(run, "report.md"), "w") as f:
@@ -617,7 +663,7 @@ def report(res, ranked, inc, top):
            "| Step | Count |", "|---|---|",
            f"| Observation points | {m['total_points']} |",
            f"| Incidents without the baseline filter | {n['unfiltered']:,} |",
-           f"| Baseline hops left out (regular / only ongoing at the start) | {base['baseline_hops']:,} "
+           f"| Links left out by the baseline (regular / only ongoing at the start) | {base['baseline_keys']:,} "
            f"({base['regular']:,} / {base['ongoing_only']:,}) |",
            f"| Incidents after the filter | {n['main']:,} |",
            f"| - lasting 1 second or less | {c['n_up_to_1s']:,} |",
@@ -628,6 +674,7 @@ def report(res, ranked, inc, top):
            f"- Gaussian mixture: **{c['gmm_cutoff_s'] or 0:.0f} s** (95% interval {ci(c['gmm_ci_s'])}); used for the scores",
            f"- Otsu: {c['otsu_cutoff_s'] or 0:.0f} s (95% interval {ci(c['otsu_ci_s'])})",
            f"- Fitted on {c['n_events']:,} finished incidents longer than 1 s."]
+    out.append(f"- With the Otsu value instead, {res['otsu_top_overlap']} of the top {min(top, len(ranked))} stay in the top.")
     if not c["methods_agree"]:
         out.append("- **Warning: the two methods differ by more than a factor of 3.** The durations do not fall "
                    "into two clear groups; report both values and check the ranking with each.")
@@ -647,12 +694,16 @@ def report(res, ranked, inc, top):
                    f"{','.join(map(str, r['leak_types'])) or '-'} | {r['best_country']} | {r['best_score']:.1f} | "
                    f"{r['ci95'][0]:.0f}-{r['ci95'][1]:.0f} | {r.get('aspa', '-').replace('_', ' ')} |")
     if res["stability"]:
+        def verdicts(a):
+            return "-" if not a else f"{a.get('confirmed', 0)} / {a.get('contradicted', 0)} / {a.get('cannot_tell', 0)}"
         out += ["", "## Does the result depend on our baseline settings?", "",
-                "| Setting changed | Incidents | Of our top incidents, also in its top |", "|---|---|---|"]
-        what = {"share50": "flagged in 50% of hours instead of 80%", "share95": "95% instead of 80%",
-                "learn12h": "learn from 12 h instead of 24 h", "leaker_next": "ignore where the leaker learned the route"}
+                "ASPA columns: scored incidents that ASPA confirms / contradicts / cannot judge.", "",
+                "| Setting | Incidents | Of our top incidents, also in its top | ASPA |", "|---|---|---|---|",
+                f"| **ours**: a link flagged in 80% of 24 hours | {n['main']:,} | - | {verdicts(res['aspa_main'])} |"]
+        what = {"share50": "50% of hours instead of 80%", "share95": "95% instead of 80%",
+                "learn12h": "learn from 12 h instead of 24 h", "exact_hop": "exact hops instead of links (narrower)"}
         for k, v in res["stability"].items():
-            out.append(f"| {what.get(k, k)} | {v['incidents']:,} | {v['top_overlap']} of {v['of']} |")
+            out.append(f"| {what.get(k, k)} | {v['incidents']:,} | {v['top_overlap']} of {v['of']} | {verdicts(v['aspa'])} |")
     return "\n".join(out) + "\n"
 
 

@@ -127,24 +127,24 @@ Swap the `samples/` files for the real ones in `data/` (and `data/live/events_*.
 it on collected data. On the synthetic demo the same leak scores about 63 for France and 20 for
 Germany, and the 2-second artefact scores 0 and is flagged brief.
 
-**Past incidents** need `pybgpstream` (CAIDA's libBGPStream; follow CAIDA's install guide or use
-their Docker image):
+**Past incidents** are replayed from the RIPE archive with one command (several GB, resumable):
 
 ```bash
-bash scripts/fetch_reference.sh 201906     # relationships from the month of the incident
-python -m leakradar.cli archive --start "2019-06-06 08:00:00" --end "2019-06-06 14:00:00" \
-    --collectors rrc00,rrc03,rrc12,rrc21 --rels data/20190601.as-rel2.txt.bz2 \
-    --countries "data/delegated-*-extended-latest"
+bash scripts/past_leaks.sh                       # Safe Host 2019, Verizon/DQE 2019, Cloudflare 2026
+bash scripts/past_leaks.sh cloudflare-2026-01    # only one (ids in eval/incidents.json)
 ```
 
-For 6 June 2019 the leaker should be AS21217 (Safe Host), with China Telecom (AS4134)
-propagating. Treat the result as a check of the pipeline, not as ground truth.
+It answers two questions per leak: is it found, and does the baseline filter hide it? The result is
+`out/past/report.md`. Reference data of the time goes to `data/past/`, never to `data/`, because the
+other scripts use the newest file they find there. Treat the result as a check of the method, not as
+ground truth.
 
 ## Repository layout
 
 | Path | Role |
 |---|---|
 | `leakradar/model.py` | `RouteObs` record, prepend compression, reserved-ASN filter |
+| `leakradar/mrt.py`, `pastleaks.py` | Archive file reader (MRT); test on documented past leaks |
 | `leakradar/sources.py` | RIS Live client, archive reader (pybgpstream), JSON-lines replay (also `.gz`) |
 | `leakradar/reference.py` | CAIDA relationships and AS2Org, RIR country files, the European country list |
 | `leakradar/detect.py` | Valley-free check: finds the leaker and the RFC 7908 type (1-4) |
@@ -212,7 +212,7 @@ JS and Three.js (licences in `map/app/vendor/`).
 |---|---|---|
 | Persistence | `events.py`, `cutoff.py` | Fit the cut-off on 7+ days (GMM vs Otsu); tune `--join-window` |
 | Spread and regional dependency | `events.py`, `hegemony.py`, `severity.py` | Refresh the IHR table near the end of the collection; score the week |
-| ASPA and validation | `aspa.py`, `validate.py`, `eval/incidents.json` | Replay the documented incidents with `archive`; extend the list to 10+ |
+| ASPA and validation | `aspa.py`, `validate.py`, `eval/incidents.json` | Run `scripts/past_leaks.sh`; extend the list to 10+ |
 
 Everyone reviews `detect.py` and `aspa.py`: they decide what counts as a leak.
 

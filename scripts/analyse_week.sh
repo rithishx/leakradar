@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Analyse the recorded week: baseline filter, cut-off, scores, ASPA check, report.
-#   bash scripts/analyse_week.sh                                  the thesis week (24-31 Dec 2026, UTC)
+# Analyse the recorded period: baseline filter, cut-off, scores, ASPA check, report.
+#   bash scripts/analyse_week.sh                                  the thesis period (24-28 Dec 2026, UTC)
 #   START="2026-12-24 08:19:40" END="2026-12-26 00:00:00" bash scripts/analyse_week.sh
 # Safe to run while collecting: the day still being recorded is skipped. Finished days are
 # remembered in out/week/changes, so running it again only reads the new days.
 # Result: out/week/run/report.md
 set -euo pipefail
 cd "$(dirname "$0")/.."
-START="${START:-2026-12-24 08:19:40}"; END="${END:-2026-12-31 08:19:40}"
+START="${START:-2026-12-24 08:19:40}"; END="${END:-2026-12-28 23:47:13}"
 OUT="${OUT:-out/week}"
 PY=.venv/bin/python; [[ -x $PY ]] || PY=python3
 "$PY" -c "import numpy, scipy" 2>/dev/null || "$PY" -m pip install -q -r requirements.txt

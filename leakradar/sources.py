@@ -7,7 +7,7 @@
 import json
 import time
 
-from .model import RouteObs
+from .model import RouteObs, canonical_prefix
 
 RIS_LIVE_URL = "wss://ris-live.ripe.net/v1/ws/?client=cs5-leak-severity"
 
@@ -23,7 +23,7 @@ def from_ris_message(d, source="live"):
         for p in ann.get("prefixes", []):
             yield RouteObs(kind="A", prefix=p, as_path=flat, **base)
     for p in d.get("withdrawals", []) or []:
-        yield RouteObs(kind="W", prefix=p, as_path=(), **base)
+        yield RouteObs(kind="W", prefix=canonical_prefix(p), as_path=(), **base)
 
 
 def ris_live(collectors, save_to=None):
