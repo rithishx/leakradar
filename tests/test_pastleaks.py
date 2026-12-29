@@ -62,9 +62,23 @@ def test_leak_over_an_already_flagged_link_is_reported_as_hidden(tmp_path):
     assert "0 of 1 found" in text
 
 
-def test_leak_blamed_on_a_neighbour_is_said_so():
-    r = dict(variants=dict(unfiltered=dict(found=False, blamed=[(701, 5000)]), main=dict(found=False)))
-    assert pl.verdict(r) == "NOT DETECTED, even without the filter; routes next to it were blamed on AS701 (5,000 prefixes)"
+def test_leak_blamed_on_the_next_network_is_found_but_said_so():
+    """Safe Host 2019: CAIDA had no entry for AS21217-AS4134, so AS4134 was blamed."""
+    v = lambda **k: dict(dict(found=True, n_prefixes=100, blamed_on=4134), **k)
+    r = dict(variants=dict(unfiltered=v(), main=v()))
+    assert pl.verdict(r) == "FOUND, but blamed on the next network, AS4134"
+    r["variants"]["main"]["n_prefixes"] = 73
+    assert pl.verdict(r).endswith("AS4134; the filter removed 27% of its prefixes")
+
+
+def test_unknown_link_blames_the_next_network(tmp_path):
+    changed = "\n".join(f"{p}|{c}|-1|x" for p, c in ((10, 1), (40, 1), (10, 2), (20, 2), (10, 6), (40, 8), (20, 30))
+                        ) + "\n20|99|0|x\n"                    # 1-20 unknown; 20 passes it on to its peer 99
+    from leakradar import week
+    from leakradar.reference import load_rels
+    (tmp_path / "r.txt").write_text(changed)
+    hop, _ = week.classify([99, 20, 1, 10, 6], load_rels(str(tmp_path / "r.txt")), None, {})
+    assert hop == (1, 20, 99, 0)
 
 
 def test_five_minute_files_cover_the_period():

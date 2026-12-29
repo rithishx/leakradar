@@ -20,16 +20,24 @@ get() {
   local base
   if [[ -s "$REFS/$2" ]]; then echo "  $2 (already here)"; return 0; fi
   for base in https://publicdata.caida.org/datasets https://data.caida.org/datasets; do
-    if curl -fsSL --retry 2 "$base/$1/$2" -o "$REFS/$2.part"; then
-      mv "$REFS/$2.part" "$REFS/$2"; echo "  $2"; return 0
-    fi
+    for _ in 1 2 3; do                                          # CAIDA's server sometimes resets the connection
+      if curl -fsSL "$base/$1/$2" -o "$REFS/$2.part" && [[ -s "$REFS/$2.part" ]]; then
+        mv "$REFS/$2.part" "$REFS/$2"; echo "  $2"; return 0
+      fi
+      sleep 5
+    done
     echo "    not from $base/$1/$2"
   done
   return 1
 }
 
 echo "1/4 reference data of the time"
-orgs=$(curl -fsSL https://publicdata.caida.org/datasets/as-organizations/ | grep -oE '[0-9]{8}\.as-org2info\.(jsonl|txt)\.gz' | sort -u || true)
+orgs=""
+for _ in 1 2 3 4; do
+  orgs=$(curl -fsSL https://publicdata.caida.org/datasets/as-organizations/ | grep -oE '[0-9]{8}\.as-org2info\.(jsonl|txt)\.gz' | sort -u || true)
+  [[ -n "$orgs" ]] && break
+  sleep 5
+done
 echo "  organisation files listed by CAIDA: $(grep -c . <<<"$orgs" || true)"
 while read -r id month day before; do
   get as-relationships/serial-2 "${month}01.as-rel2.txt.bz2" || {

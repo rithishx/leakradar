@@ -9,6 +9,7 @@ time of the leak. The cut-offs are those found on our own week, so nothing is tu
 Steps (scripts/past_leaks.sh runs them all):
   fetch       archive files -> data/archive/<collector>/<YYYY.MM>/ (resumable)
   run         extract, build and compare -> out/past/<id>/, out/past/report.md
+  report      compare again with the incidents already built
   check-live  same five minutes from the archive and from our own live recording: same routes?
 """
 import argparse
@@ -175,7 +176,13 @@ def evaluate(inc, run, table, cutoffs):
         every = week.read_incidents(os.path.join(run, f"incidents_{name}.jsonl"))
         near = [e for e in every if overlaps(e, a - 300, b)]
         mine = sorted((e for e in near if e["leaker"] == leaker), key=lambda e: -e["n_points"] * e["n_prefixes"])
+        blamed_next = not mine
+        if blamed_next:         # "previous leaker next": the leaker stands just before the blamed network
+            mine = sorted((e for e in near if any(h.split()[0] == str(leaker) for h in e["hops"])),
+                          key=lambda e: -sum(h.split()[0] == str(leaker) for h in e["hops"]) * e["n_points"] * e["n_prefixes"])
         v = dict(incidents=len(every), found=bool(mine))
+        if mine and blamed_next:
+            v["blamed_on"] = mine[0]["leaker"]
         if mine:
             e = mine[0]
             v.update(start=e["start"], end=e["end"], duration_s=e["duration_s"], n_points=e["n_points"],
@@ -187,12 +194,6 @@ def evaluate(inc, run, table, cutoffs):
                 v[label] = dict(cutoff_s=cut, country=cc, score=round(score, 1),
                                 rank=1 + sum(s > score for _, s in best) if score > 0 else None,
                                 scored=sum(s > 0 for _, s in best))
-        elif name == "unfiltered":              # seen, but blamed on a neighbour?
-            other = Counter()
-            for e in near:
-                if any(str(leaker) in (h.split()[0], h.split()[2]) for h in e["hops"]):
-                    other[e["leaker"]] += e["n_prefixes"]
-            v["blamed"] = other.most_common(3)
         res["variants"][name] = v
     with open(os.path.join(run, "baseline.tsv")) as f:
         res["baseline_links"] = [x[0] for x in (l.split("\t") for l in f) if f"[{leaker}]" in x[0]]
@@ -202,18 +203,21 @@ def evaluate(inc, run, table, cutoffs):
 def verdict(r):
     v = r["variants"]
     if not v["unfiltered"]["found"]:
-        who = ", ".join(f"AS{a} ({n:,} prefixes)" for a, n in v["unfiltered"].get("blamed", []))
-        return "NOT DETECTED, even without the filter" + (f"; routes next to it were blamed on {who}" if who else "")
+        return "NOT DETECTED, even without the filter"
     if not v["main"]["found"]:
         return "HIDDEN by the baseline filter"
     share = v["main"]["n_prefixes"] / v["unfiltered"]["n_prefixes"]
-    return "FOUND" + (f", but the filter removed {1 - share:.0%} of its prefixes" if share < 0.9 else "")
+    extra = [f"blamed on the next network, AS{v['main']['blamed_on']}"] if "blamed_on" in v["main"] else []
+    extra += [f"the filter removed {1 - share:.0%} of its prefixes"] if share < 0.9 else []
+    return "FOUND" + (", but " + "; ".join(extra) if extra else "")
 
 
 def report(results, incidents, notes):
     ok = sum(verdict(r).startswith("FOUND") for r in results)
+    wrong = sum("blamed_on" in r["variants"]["main"] for r in results)
     out = ["# Test on documented past leaks", "",
-           f"**{ok} of {len(results)} found with our baseline filter.** Same code and settings as the week analysis; "
+           f"**{ok} of {len(results)} found with our baseline filter"
+           + (f", {wrong} of them blamed on the wrong network" if wrong else "") + ".** Same code and settings as the week analysis; "
            "reference data from the time of each leak; cut-offs taken from our own week.", ""]
     names = {"unfiltered": "no filter", "main": "**ours** (links, 80% of 24 h)", "share50": "links, 50%",
              "share95": "links, 95%", "learn12h": "links, learn 12 h", "exact_hop": "exact hops"}
@@ -228,6 +232,9 @@ def report(results, incidents, notes):
             out.append(f"- We see it start at {utc(m['start'])[11:19]} UTC ({abs(late) / 60:.0f} min "
                        f"{'after' if late >= 0 else 'before'} the documented time), from {m['n_points']} of "
                        f"{r['total_points']} observation points. Example path: `{m['example_paths'][0]}`")
+        if "blamed_on" in m:
+            out.append(f"- Why another network is blamed: CAIDA lists no relationship between AS{r['leaker']} and "
+                       f"AS{m['blamed_on']}, so the check cannot judge that link and stops at the next one.")
         if r["baseline_links"]:
             out.append(f"- Links of this network in the baseline: {len(r['baseline_links'])}, e.g. "
                        + ", ".join(f"`{x}`" for x in r["baseline_links"][:5]))
@@ -312,7 +319,7 @@ def check_live(day, hhmm, raw, archive):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="leakradar.pastleaks", description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=["list", "fetch", "run", "check-live"])
+    ap.add_argument("cmd", choices=["list", "fetch", "run", "report", "check-live"])
     ap.add_argument("--only", help="comma-separated incident ids (default: all but the optional ones)")
     ap.add_argument("--incidents", default="eval/incidents.json")
     ap.add_argument("--archive", default="data/archive")
@@ -351,7 +358,7 @@ def main(argv=None):
             before = (datetime.strptime(day, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
             rels = one(os.path.join(a.refs, f"{day[:4]}{day[5:7]}01.as-rel2.txt.bz2"), "CAIDA relationships")
             org, heg = as2org_for(a.refs, day), os.path.join(a.refs, f"hegemony_{before}.csv")
-            _, absent = replay(i, lambda: week.load_refs(rels, a.countries, org), [rels, org], a.archive, a.out, a.workers)
+            absent = {} if a.cmd == "report" else replay(i, lambda: week.load_refs(rels, a.countries, org), [rels, org], a.archive, a.out, a.workers)[1]
             notes[i["id"]] = [f"Reference data: {os.path.basename(rels)}, {os.path.basename(org) if org else 'no organisation file'}"
                               f"; network countries are today's"]
             if absent:
